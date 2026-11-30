@@ -37,6 +37,7 @@ import {
   Video,
   Clock,
   Calendar,
+  Globe,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -534,7 +535,8 @@ export default function AnalyticsPage() {
       'Latest Note',
       'Drop-off Reason',
       'Calling Pitch Script',
-      'Booking Status',
+      'System Booking Status',
+      'Website Booking Status',
       'Consultation Type',
       'Clinic Branch',
       'First Message Date & Time',
@@ -547,6 +549,12 @@ export default function AnalyticsPage() {
         .filter(Boolean)
         .join(', ');
       const latestNote = contactNotesMap[l.id]?.[0]?.note_text || '';
+      const websiteStatusText =
+        l.website_status === 'done'
+          ? 'Done on Website'
+          : l.has_booking
+          ? 'Pending on Website'
+          : 'No Booking';
 
       return [
         `"${(l.name || '').replace(/"/g, '""')}"`,
@@ -560,7 +568,8 @@ export default function AnalyticsPage() {
         `"${latestNote.replace(/"/g, '""')}"`,
         `"${(l.ai_analysis?.dropout_reason || '').replace(/"/g, '""')}"`,
         `"${(l.ai_analysis?.calling_pitch || '').replace(/"/g, '""')}"`,
-        `"${l.has_booking ? 'Booked' : 'Pending'}"`,
+        `"${l.has_booking ? 'System Booked' : 'Pending'}"`,
+        `"${websiteStatusText.replace(/"/g, '""')}"`,
         `"${(l.consultation_type || '').replace(/"/g, '""')}"`,
         `"${(l.clinic_location || '').replace(/"/g, '""')}"`,
         `"${formatLeadDateTime(l.first_message_at || l.created_at)}"`,
@@ -580,7 +589,59 @@ export default function AnalyticsPage() {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    toast.success('CSV successfully export ho gayi!');
+    toast.success('Leads CSV successfully export ho gayi!');
+  };
+
+  // Export Meta Ads Attribution Summary to CSV
+  const handleExportAdsCsv = () => {
+    if (!summary || !summary.ad_performance || summary.ad_performance.length === 0) {
+      toast.error('Export ke liye koi Ads data nahi hai');
+      return;
+    }
+
+    const headers = [
+      'Rank',
+      'Ad Campaign Name',
+      'Ad ID',
+      'Total Leads',
+      'System Bookings (CRM Confirmed)',
+      'System Conversion Rate (%)',
+      'Website Bookings (Done on Website)',
+      'Website Conversion Rate (%)',
+      'Top Disease / Concern',
+      'Top City',
+      'Clinic Visits',
+      'Video Consultations',
+    ];
+
+    const rows = summary.ad_performance.map((ad, idx) => [
+      `"${idx + 1}"`,
+      `"${(ad.ad_name || '').replace(/"/g, '""')}"`,
+      `"${(ad.ad_id || '').replace(/"/g, '""')}"`,
+      `"${ad.leads_count}"`,
+      `"${ad.bookings_count}"`,
+      `"${ad.conversion_rate}%"`,
+      `"${ad.website_bookings_count}"`,
+      `"${ad.website_conversion_rate}%"`,
+      `"${(ad.top_concern || '').replace(/"/g, '""')}"`,
+      `"${(ad.top_city || '').replace(/"/g, '""')}"`,
+      `"${ad.clinic_visits}"`,
+      `"${ad.video_consultations}"`,
+    ]);
+
+    const csvContent =
+      'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
+    const encodedUri = encodeURI(csvContent);
+    const link = document.createElement('a');
+    link.setAttribute('href', encodedUri);
+    link.setAttribute(
+      'download',
+      `gynocci_ads_attribution_${rangePreset}_${new Date().toISOString().slice(0, 10)}.csv`
+    );
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    toast.success('Meta Ads Attribution CSV successfully export ho gayi!');
   };
 
   // Filtered leads list for UI table
@@ -751,7 +812,7 @@ export default function AnalyticsPage() {
       </Card>
 
       {/* Top Level Metric Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">
         <Card className="border-slate-200">
           <CardHeader className="p-4 pb-2 flex flex-row items-center justify-between space-y-0">
             <CardTitle className="text-xs font-semibold text-slate-500 uppercase">
@@ -768,7 +829,7 @@ export default function AnalyticsPage() {
         <Card className="border-slate-200">
           <CardHeader className="p-4 pb-2 flex flex-row items-center justify-between space-y-0">
             <CardTitle className="text-xs font-semibold text-slate-500 uppercase">
-              Total Bookings
+              System Bookings
             </CardTitle>
             <CalendarCheck className="h-4 w-4 text-emerald-600" />
           </CardHeader>
@@ -776,7 +837,24 @@ export default function AnalyticsPage() {
             <div className="text-2xl font-bold text-emerald-600">
               {summary?.total_bookings || 0}
             </div>
-            <p className="text-xs text-slate-500 mt-1">Confirmed consultations</p>
+            <p className="text-xs text-slate-500 mt-1">CRM Confirmed</p>
+          </CardContent>
+        </Card>
+
+        <Card className="border-slate-200">
+          <CardHeader className="p-4 pb-2 flex flex-row items-center justify-between space-y-0">
+            <CardTitle className="text-xs font-semibold text-slate-500 uppercase">
+              Website Bookings
+            </CardTitle>
+            <Globe className="h-4 w-4 text-cyan-600" />
+          </CardHeader>
+          <CardContent className="p-4 pt-0">
+            <div className="text-2xl font-bold text-cyan-700">
+              {summary?.website_bookings || 0}
+            </div>
+            <p className="text-xs text-slate-500 mt-1">
+              {summary?.website_conversion_rate || 0}% Website Done
+            </p>
           </CardContent>
         </Card>
 
@@ -969,13 +1047,27 @@ export default function AnalyticsPage() {
       {/* Meta Ads Attribution Leaderboard */}
       <Card className="border-slate-200">
         <CardHeader className="p-5 pb-3">
-          <CardTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
-            <Megaphone className="h-5 w-5 text-purple-600" />
-            Meta Ads Performance & Attribution Leaderboard
-          </CardTitle>
-          <CardDescription className="text-xs text-slate-500">
-            Ad Campaign ranking — kis ad campaign se sabse zyada leads aur appointments book hui hain
-          </CardDescription>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <CardTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <Megaphone className="h-5 w-5 text-purple-600" />
+                Meta Ads Performance & Attribution Leaderboard
+              </CardTitle>
+              <CardDescription className="text-xs text-slate-500">
+                Ad Campaign ranking — kis ad campaign se kitni leads, CRM system bookings aur website bookings hui hain
+              </CardDescription>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleExportAdsCsv}
+              disabled={!summary?.ad_performance || summary.ad_performance.length === 0}
+              className="gap-1.5 text-xs h-8 text-purple-700 border-purple-200 hover:bg-purple-50 shrink-0 cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5 text-purple-600" />
+              Export Ads CSV
+            </Button>
+          </div>
         </CardHeader>
         <CardContent className="p-0">
           <div className="overflow-x-auto">
@@ -985,7 +1077,8 @@ export default function AnalyticsPage() {
                   <th className="py-3 px-4">Ad Campaign Name</th>
                   <th className="py-3 px-4">Ad ID</th>
                   <th className="py-3 px-4 text-center">Total Leads</th>
-                  <th className="py-3 px-4 text-center">Bookings Confirmed</th>
+                  <th className="py-3 px-4 text-center">System Bookings</th>
+                  <th className="py-3 px-4 text-center">Website Bookings</th>
                   <th className="py-3 px-4 text-center">Conversion Rate</th>
                   <th className="py-3 px-4">Top Disease / Concern</th>
                   <th className="py-3 px-4">Clinic Visits</th>
@@ -994,54 +1087,92 @@ export default function AnalyticsPage() {
               <tbody className="divide-y divide-slate-100">
                 {(!summary?.ad_performance || summary.ad_performance.length === 0) && (
                   <tr>
-                    <td colSpan={7} className="py-8 text-center text-slate-400">
+                    <td colSpan={8} className="py-8 text-center text-slate-400">
                       No Meta Ad attribution found for this date range.
                     </td>
                   </tr>
                 )}
-                {summary?.ad_performance?.map((ad, idx) => (
-                  <tr key={ad.ad_name + idx} className="hover:bg-slate-50/60 transition-colors">
-                    <td className="py-3 px-4 font-medium text-slate-900 flex items-center gap-2">
-                      <span className="w-5 h-5 rounded-full bg-purple-100 text-purple-700 flex items-center justify-center font-bold text-[11px]">
-                        {idx + 1}
-                      </span>
-                      {ad.ad_name}
-                    </td>
-                    <td className="py-3 px-4 text-slate-500 font-mono text-[11px]">
-                      {ad.ad_id || 'N/A'}
-                    </td>
-                    <td className="py-3 px-4 text-center font-bold text-slate-800">
-                      {ad.leads_count}
-                    </td>
-                    <td className="py-3 px-4 text-center font-bold text-emerald-600">
-                      {ad.bookings_count}
-                    </td>
-                    <td className="py-3 px-4 text-center">
-                      <Badge
-                        variant="outline"
-                        className={`${
-                          ad.conversion_rate >= 15
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            : 'bg-slate-50 text-slate-700 border-slate-200'
-                        }`}
-                      >
-                        {ad.conversion_rate}%
-                      </Badge>
-                    </td>
-                    <td className="py-3 px-4 text-slate-600">
-                      {ad.top_concern ? (
-                        <Badge variant="secondary" className="text-[11px]">
-                          {ad.top_concern}
+                {summary?.ad_performance?.map((ad, idx) => {
+                  const isTopLeads = idx === 0 && ad.leads_count > 0;
+                  const maxWebBookings = Math.max(
+                    ...(summary.ad_performance.map((a) => a.website_bookings_count) || [0])
+                  );
+                  const isTopWeb =
+                    ad.website_bookings_count > 0 &&
+                    ad.website_bookings_count === maxWebBookings;
+
+                  return (
+                    <tr key={ad.ad_name + idx} className="hover:bg-slate-50/60 transition-colors">
+                      <td className="py-3 px-4 font-medium text-slate-900">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="w-5 h-5 rounded-full bg-purple-100 text-purple-700 flex items-center justify-center font-bold text-[11px] shrink-0">
+                            {idx + 1}
+                          </span>
+                          <span className="font-semibold">{ad.ad_name}</span>
+                          {isTopLeads && (
+                            <Badge
+                              variant="outline"
+                              className="bg-pink-50 text-pink-700 border-pink-200 text-[10px] py-0 px-1.5"
+                            >
+                              🔥 #1 Most Leads
+                            </Badge>
+                          )}
+                          {isTopWeb && (
+                            <Badge
+                              variant="outline"
+                              className="bg-cyan-50 text-cyan-700 border-cyan-200 text-[10px] py-0 px-1.5"
+                            >
+                              🌐 #1 Website Bookings
+                            </Badge>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-slate-500 font-mono text-[11px]">
+                        {ad.ad_id || 'N/A'}
+                      </td>
+                      <td className="py-3 px-4 text-center font-bold text-slate-800">
+                        {ad.leads_count}
+                      </td>
+                      <td className="py-3 px-4 text-center font-bold text-emerald-600">
+                        {ad.bookings_count}
+                      </td>
+                      <td className="py-3 px-4 text-center">
+                        <div className="inline-flex items-center gap-1">
+                          <span className="font-bold text-cyan-700">
+                            {ad.website_bookings_count}
+                          </span>
+                          <span className="text-[10px] text-muted-foreground">
+                            ({ad.website_conversion_rate}%)
+                          </span>
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-center">
+                        <Badge
+                          variant="outline"
+                          className={`${
+                            ad.conversion_rate >= 15
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-slate-50 text-slate-700 border-slate-200'
+                          }`}
+                        >
+                          {ad.conversion_rate}%
                         </Badge>
-                      ) : (
-                        '-'
-                      )}
-                    </td>
-                    <td className="py-3 px-4 text-slate-600">
-                      {ad.clinic_visits} visits ({ad.video_consultations} video)
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="py-3 px-4 text-slate-600">
+                        {ad.top_concern ? (
+                          <Badge variant="secondary" className="text-[11px]">
+                            {ad.top_concern}
+                          </Badge>
+                        ) : (
+                          '-'
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-slate-600">
+                        {ad.clinic_visits} visits ({ad.video_consultations} video)
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

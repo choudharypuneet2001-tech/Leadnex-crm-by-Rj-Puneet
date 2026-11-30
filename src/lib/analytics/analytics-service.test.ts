@@ -181,6 +181,8 @@ describe('analytics-service', () => {
       expect(summary.total_leads).toBe(3);
       expect(summary.total_bookings).toBe(2);
       expect(summary.conversion_rate).toBe(66.7);
+      expect(summary.website_bookings).toBe(0); // None marked done yet
+      expect(summary.website_conversion_rate).toBe(0);
       expect(summary.clinic_visits).toBe(1);
       expect(summary.video_consultations).toBe(1);
       expect(summary.ad_performance.length).toBeGreaterThan(0);
@@ -188,6 +190,24 @@ describe('analytics-service', () => {
       expect(summary.gender_stats.female_count).toBe(2);
       expect(summary.gender_stats.male_count).toBe(1);
       expect(summary.ai_recommendations.creative_hooks.length).toBe(3);
+    });
+
+    it('calculates website_bookings and website_conversion_rate when website_status is done', () => {
+      const bookingsWithWebDone: Booking[] = [
+        {
+          ...mockBookings[0],
+          website_status: 'done',
+        },
+        mockBookings[1],
+      ];
+      const summary = computeAnalytics(mockContacts, bookingsWithWebDone, { preset: 'all' });
+      expect(summary.total_bookings).toBe(2);
+      expect(summary.website_bookings).toBe(1);
+      expect(summary.website_conversion_rate).toBe(33.3); // 1 / 3 leads = 33.3%
+
+      const ad1 = summary.ad_performance.find((a) => a.ad_name === 'Jaipur Clinic Special Ad');
+      expect(ad1?.website_bookings_count).toBe(1);
+      expect(ad1?.website_conversion_rate).toBe(100); // 1 web booking / 1 lead for this ad = 100%
     });
 
     it('filters by ad_name when selected', () => {

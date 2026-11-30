@@ -1862,7 +1862,7 @@ export default function BookingsPage() {
 
   const handleLogCallDisposition = async (
     booking: Booking,
-    disposition: 'not_connected' | 'callback' | 'confirmed' | 'not_interested',
+    disposition: 'not_connected' | 'callback' | 'confirmed' | 'not_interested' | 'reschedule',
     e?: React.MouseEvent
   ) => {
     e?.stopPropagation();
@@ -1880,6 +1880,7 @@ export default function BookingsPage() {
       callback: { name: 'Callback Requested', color: '#f59e0b' },
       confirmed: { name: 'Call Confirmed', color: '#10b981' },
       not_interested: { name: 'Not Interested', color: '#64748b' },
+      reschedule: { name: 'Rescheduled', color: '#0284c7' },
     };
     const dispInfo = dispositionNames[disposition];
 
@@ -1892,7 +1893,7 @@ export default function BookingsPage() {
           if (!t) return true;
           const name = t.name.toLowerCase();
           if (name.startsWith('call by ')) return false;
-          if (['not connected', 'callback requested', 'call confirmed', 'not interested'].includes(name)) return false;
+          if (['not connected', 'callback requested', 'call confirmed', 'not interested', 'rescheduled'].includes(name)) return false;
           if (name.startsWith('follow-up:') || name.startsWith('next call:')) return false;
           return true;
         });
@@ -1915,6 +1916,9 @@ export default function BookingsPage() {
     if (disposition === 'confirmed') {
       handleOpenWebsiteReminder(latestBooking);
       toast.success(`Booking Confirmed by ${agent}! Website registration zaroori hai.`);
+    } else if (disposition === 'reschedule') {
+      handleOpenScheduleModal(latestBooking);
+      toast.info(`Appointment rescheduling by ${agent}. Nai date aur time chunein.`);
     } else if (disposition === 'not_connected') {
       toast.info(`Call logged as "Not Connected" by ${agent}. Follow-up tag assigned (${followupRec}).`);
     } else if (disposition === 'callback') {
@@ -3522,6 +3526,16 @@ export default function BookingsPage() {
                                   <div className="flex flex-col">
                                     <span className="font-semibold">Booking Confirmed on Call</span>
                                     <span className="text-[10px] text-muted-foreground">Prompts to punch on website</span>
+                                  </div>
+                                </DropdownMenuItem>
+                                <DropdownMenuItem
+                                  onClick={(e) => handleLogCallDisposition(b, 'reschedule', e)}
+                                  className="flex items-center gap-2 text-xs py-1.5 cursor-pointer text-sky-700 hover:bg-sky-50 dark:hover:bg-sky-950/40 rounded"
+                                >
+                                  <CalendarDays className="h-3.5 w-3.5 text-sky-600 shrink-0" />
+                                  <div className="flex flex-col">
+                                    <span className="font-semibold">Reschedule Appointment (कॉल पर तारीख बदली)</span>
+                                    <span className="text-[10px] text-muted-foreground">Date aur time reschedule karein</span>
                                   </div>
                                 </DropdownMenuItem>
                                 <DropdownMenuItem

@@ -4,7 +4,7 @@ import { supabaseAdmin } from '@/lib/ai/admin-client';
 
 interface CallLogRequestBody {
   bookingId: string;
-  disposition: 'not_connected' | 'callback' | 'confirmed' | 'not_interested';
+  disposition: 'not_connected' | 'callback' | 'confirmed' | 'not_interested' | 'reschedule';
   agentName: string;
   followupRec?: string;
 }
@@ -14,6 +14,7 @@ const CALL_STATUS_TAGS = [
   'Callback Requested',
   'Call Confirmed',
   'Not Interested',
+  'Rescheduled',
 ] as const;
 
 export async function POST(request: Request) {
@@ -143,6 +144,9 @@ export async function POST(request: Request) {
       } else if (disposition === 'not_interested') {
         dispositionTagName = 'Not Interested';
         dispositionColor = '#64748b'; // Slate
+      } else if (disposition === 'reschedule') {
+        dispositionTagName = 'Rescheduled';
+        dispositionColor = '#0284c7'; // Sky Blue
       }
 
       const dispositionTagId = await getOrCreateTag(dispositionTagName, dispositionColor);

@@ -17,8 +17,10 @@ export interface AdPerformanceItem {
   ad_name: string;
   ad_id: string | null;
   leads_count: number;
-  bookings_count: number;
-  conversion_rate: number; // 0 to 100
+  bookings_count: number; // System Bookings confirmed in CRM
+  website_bookings_count: number; // Bookings done on website
+  conversion_rate: number; // 0 to 100 (system bookings / leads)
+  website_conversion_rate: number; // 0 to 100 (website bookings / leads)
   top_concern: string;
   top_city: string;
   clinic_visits: number;
@@ -108,6 +110,7 @@ export interface AnalyticsLeadItem {
   booking_id: string | null;
   booking_query_id: string | null;
   booking_status: string | null;
+  website_status?: 'done' | 'pending' | null;
   consultation_type: string | null;
   clinic_location: string | null;
   conversation_id: string | null;
@@ -118,7 +121,9 @@ export interface AnalyticsLeadItem {
 
 export interface AnalyticsSummary {
   total_leads: number;
-  total_bookings: number;
+  total_bookings: number; // System Bookings (confirmed in CRM)
+  website_bookings: number; // Website Bookings (marked Done on Website)
+  website_conversion_rate: number; // % of total leads with website booking done
   conversion_rate: number;
   clinic_visits: number;
   video_consultations: number;

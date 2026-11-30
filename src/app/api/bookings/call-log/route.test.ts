@@ -151,4 +151,92 @@ describe('POST /api/bookings/call-log', () => {
     expect(json.officialAgentName).toBe('Puneet Choudhary');
     expect(json.contactId).toBe('contact-1');
   });
+
+  it('supports reschedule disposition without error', async () => {
+    const mockBooking = {
+      id: 'b-2',
+      account_id: 'test-account-123',
+      contact_id: 'contact-2',
+      phone: '919876543211',
+      patient_name: 'प्रीति वर्मा',
+    };
+
+    mocks.adminFrom.mockImplementation((table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({ data: { full_name: 'Meenal' } }),
+            }),
+          }),
+        };
+      }
+      if (table === 'bookings') {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                single: async () => ({ data: mockBooking, error: null }),
+              }),
+            }),
+          }),
+          update: vi.fn().mockReturnValue({
+            eq: async () => ({ error: null }),
+          }),
+        };
+      }
+      if (table === 'tags') {
+        return {
+          select: () => ({
+            eq: () => ({
+              ilike: (col: string, val: string) => ({
+                maybeSingle: async () => ({
+                  data: { id: `tag-${val}`, name: val, color: '#0284c7' },
+                }),
+              }),
+              order: () => ({
+                data: [{ id: 'tag-reschedule', name: 'Rescheduled', color: '#0284c7' }],
+              }),
+            }),
+          }),
+          insert: () => ({
+            select: () => ({
+              single: async () => ({ data: { id: 'tag-new' }, error: null }),
+            }),
+          }),
+        };
+      }
+      if (table === 'contact_tags') {
+        return {
+          select: () => ({
+            eq: async () => ({ data: [] }),
+          }),
+          delete: () => ({
+            eq: () => ({
+              in: async () => ({ error: null }),
+            }),
+          }),
+          insert: () => ({
+            select: () => ({
+              maybeSingle: async () => ({ data: { id: 'ct-new' }, error: null }),
+            }),
+          }),
+        };
+      }
+      return {};
+    });
+
+    const res = await POST(
+      createMockPostRequest({
+        bookingId: 'b-2',
+        disposition: 'reschedule',
+        agentName: 'Meenal',
+      })
+    );
+
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.ok).toBe(true);
+    expect(json.officialAgentName).toBe('Meenal');
+  });
 });

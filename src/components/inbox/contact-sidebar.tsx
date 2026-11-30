@@ -63,7 +63,6 @@ export function ContactSidebar({
   const [notes, setNotes] = useState<ContactNote[]>([]);
   const [tags, setTags] = useState<(Tag & { contact_tag_id: string })[]>([]);
   const [allTags, setAllTags] = useState<Tag[]>([]);
-  const [tagLoading, setTagLoading] = useState(false);
   const [newNote, setNewNote] = useState("");
   const [addingNote, setAddingNote] = useState(false);
 
@@ -180,26 +179,35 @@ export function ContactSidebar({
   }, [contact]);
 
   const handleToggleTag = useCallback(async (tag: Tag) => {
-    if (!contact || tagLoading) return;
-    setTagLoading(true);
+    if (!contact) return;
 
     const isAssigned = tags.some((t) => t.id === tag.id);
+
+    // Instant optimistic update (0ms UI latency)
+    setTags((prev) =>
+      isAssigned
+        ? prev.filter((t) => t.id !== tag.id)
+        : [...prev, { ...tag, contact_tag_id: tag.id }]
+    );
+
     try {
       if (isAssigned) {
         await deleteContactTag(contact.id, tag.id);
-        setTags((prev) => prev.filter((t) => t.id !== tag.id));
         toast.success(`Removed tag "${tag.name}"`);
       } else {
         await addContactTag(contact.id, tag.id);
-        setTags((prev) => [...prev, { ...tag, contact_tag_id: tag.id }]);
         toast.success(`Assigned tag "${tag.name}"`);
       }
     } catch (err) {
+      // Rollback optimistic update on error
+      setTags((prev) =>
+        isAssigned
+          ? [...prev, { ...tag, contact_tag_id: tag.id }]
+          : prev.filter((t) => t.id !== tag.id)
+      );
       toast.error(err instanceof Error ? err.message : 'Failed to update tag');
-    } finally {
-      setTagLoading(false);
     }
-  }, [contact, tagLoading, tags]);
+  }, [contact, tags]);
 
   // Load on contact change. setContactData/setTags run inside async
   // Supabase callbacks, not synchronously in the effect body.
@@ -578,7 +586,6 @@ export function ContactSidebar({
                           <button
                             key={tag.id}
                             type="button"
-                            disabled={tagLoading}
                             onClick={() => handleToggleTag(tag)}
                             className={cn(
                               "flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors text-left cursor-pointer",
@@ -617,7 +624,6 @@ export function ContactSidebar({
                     <span>{tag.name}</span>
                     <button
                       type="button"
-                      disabled={tagLoading}
                       onClick={() => handleToggleTag(tag)}
                       className="opacity-50 hover:opacity-100 hover:bg-black/10 dark:hover:bg-white/10 rounded-full p-0.5 transition-opacity cursor-pointer"
                       title={`Remove tag ${tag.name}`}

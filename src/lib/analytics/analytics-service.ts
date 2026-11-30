@@ -380,6 +380,15 @@ export function checkNearbyClinic(city?: string | null): {
   return { hasClinic: false };
 }
 
+export function getBookingWebsiteStatus(b?: Booking | null): 'done' | 'pending' | null {
+  if (!b) return null;
+  if (b.website_status === 'done' || b.website_status === 'pending') {
+    return b.website_status;
+  }
+  if (b.notes?.includes('[Website: DONE]')) return 'done';
+  return 'pending';
+}
+
 /**
  * Core computation engine for Analytics.
  */
@@ -504,6 +513,7 @@ export function computeAnalytics(
       booking_id: matchingBooking?.id || null,
       booking_query_id: matchingBooking?.booking_query_id || null,
       booking_status: matchingBooking?.status || null,
+      website_status: getBookingWebsiteStatus(matchingBooking),
       consultation_type: matchingBooking?.consultation_type || null,
       clinic_location: matchingBooking?.clinic_location || null,
       conversation_id: conv?.id || matchingBooking?.conversation_id || null,
@@ -528,6 +538,7 @@ export function computeAnalytics(
       existing.booking_id = b.id;
       existing.booking_query_id = b.booking_query_id;
       existing.booking_status = b.status;
+      existing.website_status = getBookingWebsiteStatus(b);
       existing.consultation_type = b.consultation_type || null;
       existing.clinic_location = b.clinic_location || null;
       if (b.health_concern) {
@@ -574,6 +585,7 @@ export function computeAnalytics(
         booking_id: b.id,
         booking_query_id: b.booking_query_id,
         booking_status: b.status,
+        website_status: getBookingWebsiteStatus(b),
         consultation_type: b.consultation_type || null,
         clinic_location: b.clinic_location || null,
         conversation_id: b.conversation_id || null,
@@ -601,6 +613,10 @@ export function computeAnalytics(
   const total_bookings = bookedLeads.length;
   const conversion_rate = total_leads > 0 ? Math.round((total_bookings / total_leads) * 1000) / 10 : 0;
 
+  const websiteBookedLeads = bookedLeads.filter((l) => l.website_status === 'done');
+  const website_bookings = websiteBookedLeads.length;
+  const website_conversion_rate = total_leads > 0 ? Math.round((website_bookings / total_leads) * 1000) / 10 : 0;
+
   const clinic_visits = bookedLeads.filter((l) => l.consultation_type === 'clinic_visit').length;
   const video_consultations = bookedLeads.filter((l) => l.consultation_type !== 'clinic_visit').length;
 
@@ -615,6 +631,7 @@ export function computeAnalytics(
       ad_id: string | null;
       leads_count: number;
       bookings_count: number;
+      website_bookings_count: number;
       concerns: Record<string, number>;
       cities: Record<string, number>;
       clinic_visits: number;
@@ -632,6 +649,7 @@ export function computeAnalytics(
         ad_id: lead.ad_id,
         leads_count: 0,
         bookings_count: 0,
+        website_bookings_count: 0,
         concerns: {},
         cities: {},
         clinic_visits: 0,
@@ -644,6 +662,9 @@ export function computeAnalytics(
 
     if (lead.has_booking) {
       group.bookings_count++;
+      if (lead.website_status === 'done') {
+        group.website_bookings_count++;
+      }
       if (lead.consultation_type === 'clinic_visit') {
         group.clinic_visits++;
       } else {
@@ -684,13 +705,16 @@ export function computeAnalytics(
       }
 
       const conv = g.leads_count > 0 ? Math.round((g.bookings_count / g.leads_count) * 1000) / 10 : 0;
+      const webConv = g.leads_count > 0 ? Math.round((g.website_bookings_count / g.leads_count) * 1000) / 10 : 0;
 
       return {
         ad_name: g.ad_name,
         ad_id: g.ad_id,
         leads_count: g.leads_count,
         bookings_count: g.bookings_count,
+        website_bookings_count: g.website_bookings_count,
         conversion_rate: conv,
+        website_conversion_rate: webConv,
         top_concern: topConcern,
         top_city: topCity,
         clinic_visits: g.clinic_visits,
@@ -843,6 +867,8 @@ export function computeAnalytics(
   return {
     total_leads,
     total_bookings,
+    website_bookings,
+    website_conversion_rate,
     conversion_rate,
     clinic_visits,
     video_consultations,
