@@ -154,6 +154,7 @@ export default function AnalyticsPage() {
   // Leads table local search & filters
   const [leadsSearch, setLeadsSearch] = useState<string>('');
   const [intentFilter, setIntentFilter] = useState<string>('all');
+  const [visibleLeadsLimit, setVisibleLeadsLimit] = useState<number>(100);
 
   // Tags & Notes state
   const [allTags, setAllTags] = useState<Tag[]>([]);
@@ -191,53 +192,96 @@ export default function AnalyticsPage() {
     return map;
   }, [allTags]);
 
-  // Load all available tags from DB
+  // Load all available tags & notes from DB (paginated so >1000 rows never get truncated)
   const fetchTagsAndNotes = useCallback(async () => {
     try {
-      // 1. Fetch tags
-      let tagsQuery = supabase.from('tags').select('*').order('name');
-      if (account?.id) {
-        tagsQuery = tagsQuery.eq('account_id', account.id);
-      }
-      const { data: tData } = await tagsQuery;
-      if (tData) setAllTags(tData);
+      const fetchAll = async <T = any>(
+        buildPage: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: any }>
+      ): Promise<T[]> => {
+        const rows: T[] = [];
+        let offset = 0;
+        while (true) {
+          const { data, error } = await buildPage(offset, offset + 999);
+          if (error || !data || data.length === 0) break;
+          rows.push(...data);
+          if (data.length < 1000) break;
+          offset += 1000;
+          if (offset >= 50000) break;
+        }
+        return rows;
+      };
 
-      // 2. Fetch contact_tags
-      const { data: ctData } = await supabase.from('contact_tags').select('contact_id, tag_id');
-      if (ctData) {
-        const ctMap: Record<string, string[]> = {};
-        ctData.forEach((row) => {
-          if (!ctMap[row.contact_id]) ctMap[row.contact_id] = [];
+      const [tData, ctData, cnData] = await Promise.all([
+        fetchAll((from, to) => {
+          let q = supabase.from('tags').select('*').order('name').range(from, to);
+          if (account?.id) q = q.eq('account_id', account.id);
+          return q;
+        }),
+        fetchAll<{ contact_id: string; tag_id: string }>((from, to) =>
+          supabase.from('contact_tags').select('contact_id, tag_id').range(from, to)
+        ),
+        fetchAll<{ id: string; contact_id: string; note_text: string; created_at: string }>((from, to) => {
+          let q = supabase
+            .from('contact_notes')
+            .select('id, contact_id, note_text, created_at')
+            .order('created_at', { ascending: false })
+            .range(from, to);
+          if (account?.id) q = q.eq('account_id', account.id);
+          return q;
+        }),
+      ]);
+
+      if (tData.length > 0) setAllTags(tData);
+
+      const ctMap: Record<string, string[]> = {};
+      ctData.forEach((row) => {
+        if (!ctMap[row.contact_id]) ctMap[row.contact_id] = [];
+        if (!ctMap[row.contact_id].includes(row.tag_id)) {
           ctMap[row.contact_id].push(row.tag_id);
-        });
-        setContactTagsMap(ctMap);
-      }
+        }
+      });
+      setContactTagsMap(ctMap);
 
-      // 3. Fetch contact_notes
-      let notesQuery = supabase
-        .from('contact_notes')
-        .select('id, contact_id, note_text, created_at')
-        .order('created_at', { ascending: false });
-      if (account?.id) {
-        notesQuery = notesQuery.eq('account_id', account.id);
-      }
-      const { data: cnData } = await notesQuery;
-      if (cnData) {
-        const cnMap: Record<string, { id: string; note_text: string; created_at: string }[]> = {};
-        cnData.forEach((row) => {
-          if (!cnMap[row.contact_id]) cnMap[row.contact_id] = [];
-          cnMap[row.contact_id].push(row);
-        });
-        setContactNotesMap(cnMap);
-      }
+      const cnMap: Record<string, { id: string; note_text: string; created_at: string }[]> = {};
+      cnData.forEach((row) => {
+        if (!cnMap[row.contact_id]) cnMap[row.contact_id] = [];
+        cnMap[row.contact_id].push(row);
+      });
+      setContactNotesMap(cnMap);
     } catch (err) {
       console.warn('[analytics] error fetching tags/notes:', err);
     }
   }, [supabase, account?.id]);
 
+  // Realtime sync + window focus sync so tags added from Inbox / Bookings appear immediately
   useEffect(() => {
-    fetchTagsAndNotes();
-  }, [fetchTagsAndNotes]);
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchTagsAndNotes();
+      }
+    };
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    const channel = supabase
+      .channel('analytics-tags-notes-realtime')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'contact_tags' }, () => {
+        void fetchTagsAndNotes();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'contact_notes' }, () => {
+        void fetchTagsAndNotes();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tags' }, () => {
+        void fetchTagsAndNotes();
+      })
+      .subscribe();
+
+    return () => {
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      supabase.removeChannel(channel);
+    };
+  }, [supabase, fetchTagsAndNotes]);
 
   // Tag Toggle Handler
   const handleToggleTag = async (contactId: string, tagId: string) => {
@@ -413,14 +457,21 @@ export default function AnalyticsPage() {
       }
 
       let summaryData: AnalyticsSummary | null = null;
+      let loadedMeta = false;
 
-      // 1. Try server API route first
+      // 1. Try server API route first (paginated server-side & returns full CRM tags + notes)
       try {
-        const res = await fetch(`/api/analytics?${params.toString()}`);
+        const res = await fetch(`/api/analytics?${params.toString()}`, { cache: 'no-store' });
         if (res.ok) {
           const json = await res.json();
           if (json.success && json.data) {
             summaryData = json.data;
+            if (json.meta) {
+              if (Array.isArray(json.meta.tags)) setAllTags(json.meta.tags);
+              if (json.meta.contactTagsMap) setContactTagsMap(json.meta.contactTagsMap);
+              if (json.meta.contactNotesMap) setContactNotesMap(json.meta.contactNotesMap);
+              loadedMeta = true;
+            }
           }
         }
       } catch (apiErr) {
@@ -479,7 +530,9 @@ export default function AnalyticsPage() {
       }
 
       setSummary(summaryData);
-      void fetchTagsAndNotes();
+      if (!loadedMeta) {
+        void fetchTagsAndNotes();
+      }
     } catch (err) {
       console.error('[analytics page] fetch error:', err);
     } finally {
@@ -544,11 +597,12 @@ export default function AnalyticsPage() {
     ];
 
     const rows = summary.leads.map((l: AnalyticsLeadItem) => {
-      const assignedTags = (contactTagsMap[l.id] || [])
+      const targetId = l.contact_id || l.id;
+      const assignedTags = (contactTagsMap[targetId] || contactTagsMap[l.id] || [])
         .map((tid) => tagsMap[tid]?.name)
         .filter(Boolean)
         .join(', ');
-      const latestNote = contactNotesMap[l.id]?.[0]?.note_text || '';
+      const latestNote = (contactNotesMap[targetId] || contactNotesMap[l.id])?.[0]?.note_text || '';
       const websiteStatusText =
         l.website_status === 'done'
           ? 'Done on Website'
@@ -672,6 +726,15 @@ export default function AnalyticsPage() {
       return true;
     });
   }, [summary?.leads, leadsSearch, intentFilter]);
+
+  // Reset pagination when search or filter changes
+  useEffect(() => {
+    setVisibleLeadsLimit(100);
+  }, [leadsSearch, intentFilter, rangePreset, selectedAdFilter]);
+
+  const visibleLeads = useMemo(() => {
+    return displayedLeads.slice(0, visibleLeadsLimit);
+  }, [displayedLeads, visibleLeadsLimit]);
 
   return (
     <div className="flex-1 space-y-6 p-4 md:p-8 pt-6 max-w-7xl mx-auto pb-20">
@@ -1284,15 +1347,18 @@ export default function AnalyticsPage() {
                     </td>
                   </tr>
                 )}
-                {displayedLeads.map((lead: AnalyticsLeadItem) => {
+                {visibleLeads.map((lead: AnalyticsLeadItem) => {
                   const stage = lead.ai_analysis?.intent_stage || 'awareness_only';
                   const isReady = stage === 'ready_to_convert';
                   const isFees = stage === 'fees_hesitation';
                   const isClinic = stage === 'clinic_opportunity';
                   const isBooked = lead.has_booking;
 
-                  const assignedTagIds = contactTagsMap[lead.id] || [];
-                  const notesList = contactNotesMap[lead.id] || [];
+                  const targetContactId = lead.contact_id || lead.id;
+                  const assignedTagIds =
+                    contactTagsMap[targetContactId] || contactTagsMap[lead.id] || [];
+                  const notesList =
+                    contactNotesMap[targetContactId] || contactNotesMap[lead.id] || [];
                   const latestNote = notesList[0];
 
                   return (
@@ -1380,7 +1446,7 @@ export default function AnalyticsPage() {
                                 <button
                                   type="button"
                                   className="opacity-0 group-hover/tag:opacity-100 hover:bg-black/10 rounded-full p-0.5 cursor-pointer"
-                                  onClick={() => handleToggleTag(lead.id, tag.id)}
+                                  onClick={() => handleToggleTag(targetContactId, tag.id)}
                                 >
                                   <X className="h-2 w-2" />
                                 </button>
@@ -1406,7 +1472,7 @@ export default function AnalyticsPage() {
                                   return (
                                     <div
                                       key={tag.id}
-                                      onClick={() => handleToggleTag(lead.id, tag.id)}
+                                      onClick={() => handleToggleTag(targetContactId, tag.id)}
                                       className={`p-1.5 rounded-md cursor-pointer flex items-center justify-between text-xs transition-colors ${
                                         active ? 'bg-purple-50 text-purple-900 font-medium' : 'hover:bg-slate-50'
                                       }`}
@@ -1430,7 +1496,7 @@ export default function AnalyticsPage() {
                                   className="w-full text-xs h-7 text-purple-600 justify-start"
                                   onClick={() => {
                                     const name = prompt('New Tag Name:');
-                                    if (name) handleCreateAndAssignTag(lead.id, name, '#8b5cf6');
+                                    if (name) handleCreateAndAssignTag(targetContactId, name, '#8b5cf6');
                                   }}
                                 >
                                   <Plus className="h-3 w-3 mr-1" /> New Tag (Create Tag)
@@ -1581,6 +1647,33 @@ export default function AnalyticsPage() {
               </tbody>
             </table>
           </div>
+          {displayedLeads.length > visibleLeadsLimit && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-t border-slate-100 bg-slate-50/70 text-xs">
+              <span className="text-slate-500">
+                Showing <strong>{visibleLeads.length}</strong> of <strong>{displayedLeads.length}</strong> leads
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setVisibleLeadsLimit((prev) => prev + 100)}
+                  className="h-7 text-xs cursor-pointer"
+                >
+                  Show 100 More
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setVisibleLeadsLimit(displayedLeads.length)}
+                  className="h-7 text-xs text-purple-700 hover:bg-purple-50 cursor-pointer"
+                >
+                  Show All ({displayedLeads.length})
+                </Button>
+              </div>
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -1727,7 +1820,8 @@ export default function AnalyticsPage() {
                 <div className="flex flex-wrap gap-1.5">
                   {QUICK_CALL_TAGS.map((qt) => {
                     const matchedTag = allTags.find((t) => t.name.toLowerCase().includes(qt.name.toLowerCase()));
-                    const isAssigned = matchedTag ? (contactTagsMap[scriptModalLead.id] || []).includes(matchedTag.id) : false;
+                    const targetModalId = scriptModalLead.contact_id || scriptModalLead.id;
+                    const isAssigned = matchedTag ? (contactTagsMap[targetModalId] || []).includes(matchedTag.id) : false;
 
                     return (
                       <Button
@@ -1736,10 +1830,11 @@ export default function AnalyticsPage() {
                         variant={isAssigned ? 'default' : 'outline'}
                         size="sm"
                         onClick={async () => {
+                          const targetId = scriptModalLead.contact_id || scriptModalLead.id;
                           if (matchedTag) {
-                            await handleToggleTag(scriptModalLead.id, matchedTag.id);
+                            await handleToggleTag(targetId, matchedTag.id);
                           } else {
-                            await handleCreateAndAssignTag(scriptModalLead.id, qt.name, qt.color);
+                            await handleCreateAndAssignTag(targetId, qt.name, qt.color);
                           }
                         }}
                         className={`text-xs h-7 px-2.5 ${
@@ -1771,7 +1866,7 @@ export default function AnalyticsPage() {
                       onClick={async () => {
                         if (!modalNoteDraft.trim()) return;
                         setModalSavingNote(true);
-                        await handleSaveContactNote(scriptModalLead.id, modalNoteDraft);
+                        await handleSaveContactNote(scriptModalLead.contact_id || scriptModalLead.id, modalNoteDraft);
                         setModalNoteDraft('');
                         setModalSavingNote(false);
                       }}

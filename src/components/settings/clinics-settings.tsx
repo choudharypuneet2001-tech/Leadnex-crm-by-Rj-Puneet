@@ -52,7 +52,7 @@ export function ClinicsSettings() {
   const [formLandmark, setFormLandmark] = useState('');
   const [formMapsUrl, setFormMapsUrl] = useState('');
   const [formHelpline, setFormHelpline] = useState('+91 93524 93700');
-  const [formTimings, setFormTimings] = useState('10:00 AM से 6:30 PM (सोमवार से रविवार - सातों दिन खुला)');
+  const [formTimings, setFormTimings] = useState('10:00 AM - 6:30 PM (Tuesday Closed / Hisar & Jaipur Open All 7 Days)');
   const [formIsActive, setFormIsActive] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -69,7 +69,7 @@ export function ClinicsSettings() {
     setFormLandmark('');
     setFormMapsUrl('');
     setFormHelpline('+91 93524 93700');
-    setFormTimings('10:00 AM से 6:30 PM (सोमवार से रविवार - सातों दिन खुला)');
+    setFormTimings('10:00 AM - 6:30 PM (Tuesday Closed / Hisar & Jaipur Open All 7 Days)');
     setFormIsActive(true);
     setModalOpen(true);
   };
@@ -82,7 +82,7 @@ export function ClinicsSettings() {
     setFormLandmark(clinic.landmark || '');
     setFormMapsUrl(clinic.google_maps_url || '');
     setFormHelpline(clinic.helpline || '+91 93524 93700');
-    setFormTimings(clinic.timings || '10:00 AM से 6:30 PM (सोमवार से रविवार - सातों दिन खुला)');
+    setFormTimings(clinic.timings || '10:00 AM - 6:30 PM (Tuesday Closed / Hisar & Jaipur Open All 7 Days)');
     setFormIsActive(clinic.is_active !== false);
     setModalOpen(true);
   };

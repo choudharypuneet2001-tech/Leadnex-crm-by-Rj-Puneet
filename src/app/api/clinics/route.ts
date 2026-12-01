@@ -74,7 +74,7 @@ export async function POST(request: Request) {
         landmark: input.landmark?.trim() || '',
         google_maps_url: input.google_maps_url?.trim() || `https://maps.google.com/?q=Gynocci+${encodeURIComponent(city)}`,
         helpline: input.helpline?.trim() || '+91 93524 93700',
-        timings: input.timings?.trim() || '10:00 AM से 6:30 PM (सोमवार से रविवार - सातों दिन खुला)',
+        timings: input.timings?.trim() || '10:00 AM - 6:30 PM (Tuesday Closed / Hisar & Jaipur Open All 7 Days)',
         is_active: input.is_active !== undefined ? input.is_active : true,
         display_order: currentClinics.length + 1,
       };

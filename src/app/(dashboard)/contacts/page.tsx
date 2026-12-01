@@ -356,7 +356,7 @@ function getFormattedPhone(rawPhone?: string | null): string {
 export default function ContactsPage() {
   const router = useRouter();
   const t = useTranslations('Contacts.page');
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
   const { account, profile, user } = useAuth();
   const accountId = account?.id || profile?.account_id;
   const canEdit = useCan('send-messages');

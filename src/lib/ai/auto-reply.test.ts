@@ -728,4 +728,79 @@ describe('Conversation history extraction helpers', () => {
     expect(allSent).toContain('अनुभव')
     expect(allSent).not.toContain('डॉक्टर शर्मा')
   })
+
+  it('blocks Tuesday clinic booking in closed cities (Delhi, Kolkata, Lucknow, etc.) and responds politely without saving', async () => {
+    h.engineSendText.mockClear()
+    h.state.conv = { assigned_agent_id: null, ai_autoreply_disabled: false, ai_reply_count: 0 }
+    h.loadAiConfig.mockResolvedValue(aiConfig({ autoReplyEnabled: true, systemPrompt: null }))
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'Delhi se hu, Tuesday 8 December 2026 ko clinic visit book kar do' },
+    ])
+    h.retrieveKnowledge.mockResolvedValue([])
+    h.generateReply.mockResolvedValue({
+      text: '🎉 आपकी बुकिंग सफलतापूर्वक दर्ज कर ली गई है।',
+      handoff: false,
+      usage: null,
+      contactUpdate: null,
+      bookingConfirmed: {
+        patient_name: 'Priya',
+        city: 'Delhi',
+        preferred_date: '8 December 2026',
+        preferred_time: '11:00 AM',
+        consultation_type: 'clinic_visit',
+        clinic_location: 'Delhi',
+      },
+    })
+
+    await dispatchInboundToAiReply(ARGS)
+
+    expect(h.engineSendText).toHaveBeenCalled()
+    const allSent = h.engineSendText.mock.calls.map((c) => c[0].text).join(' ')
+    expect(allSent).toContain('Delhi Clinic')
+    expect(allSent).toContain('बंद रहता है')
+    expect(allSent).not.toContain('सफलतापूर्वक दर्ज')
+  })
+
+  it('allows Tuesday booking in Hisar and Jaipur since both clinics are open all 7 days', async () => {
+    h.engineSendText.mockClear()
+    h.state.conv = { assigned_agent_id: null, ai_autoreply_disabled: false, ai_reply_count: 0 }
+    h.loadAiConfig.mockResolvedValue(aiConfig({ autoReplyEnabled: true, systemPrompt: null }))
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'Jaipur clinic me Tuesday 8 December 2026 11:00 AM book kar do' },
+    ])
+    h.retrieveKnowledge.mockResolvedValue([])
+    h.generateReply.mockResolvedValue({
+      text: '🎉 बधाई हो Priya जी! आपकी Booking सफलतापूर्वक दर्ज कर ली गई है।',
+      handoff: false,
+      usage: null,
+      contactUpdate: null,
+      bookingConfirmed: {
+        patient_name: 'Priya',
+        city: 'Jaipur',
+        preferred_date: '8 December 2026',
+        preferred_time: '11:00 AM',
+        consultation_type: 'clinic_visit',
+        clinic_location: 'Jaipur',
+      },
+    })
+
+    await dispatchInboundToAiReply(ARGS)
+
+    expect(h.engineSendText).toHaveBeenCalled()
+    const allSent = h.engineSendText.mock.calls.map((c) => c[0].text).join(' ')
+    expect(allSent).toContain('सफलतापूर्वक दर्ज')
+  })
+
+  it('instructs natural simple Hindi with Hinglish words and Tuesday closure rules in system prompt', async () => {
+    const { buildSystemPrompt } = await import('./defaults')
+    const prompt = buildSystemPrompt({
+      userPrompt: null,
+      mode: 'auto_reply',
+      isEnglish: false,
+    })
+    expect(prompt).toContain('SIMPLE NATURAL HINDI + HINGLISH/ENGLISH WORDS RULE')
+    expect(prompt).toContain('STRICT TUESDAY CLINIC CLOSURE RULE')
+    expect(prompt).toContain('Kolkata, Amritsar, Delhi, Rewari, Ludhiana, Patna, Ranchi, Lucknow')
+    expect(prompt).toContain('Hisar** and **Jaipur')
+  })
 })

@@ -1,8 +1,9 @@
 'use client';
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useDeferredValue } from 'react';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
+import { isTuesdayClosedCity, isDateOnTuesday } from '@/lib/ai/clinics';
 import { useAuth } from '@/hooks/use-auth';
 import type {
   Booking,
@@ -953,9 +954,417 @@ function WebsiteReminderDialogContent({
   );
 }
 
+interface CreateBookingFormValues {
+  patientName: string;
+  phone: string;
+  consultationType: ConsultationType;
+  clinicLocation: string;
+  city: string;
+  preferredDate: string;
+  preferredTime: string;
+  healthConcern: string;
+  websiteStatus: WebsiteBookingStatus;
+  visitOutcome: PatientVisitOutcome;
+  notes: string;
+}
+
+interface CreateBookingDialogContentProps {
+  creating: boolean;
+  onSubmit: (values: CreateBookingFormValues) => Promise<boolean>;
+  onClose: () => void;
+}
+
+function CreateBookingDialogContent({
+  creating,
+  onSubmit,
+  onClose,
+}: CreateBookingDialogContentProps) {
+  const [patientName, setPatientName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [consultationType, setConsultationType] = useState<ConsultationType>('clinic_visit');
+  const [clinicLocation, setClinicLocation] = useState('Jaipur');
+  const [city, setCity] = useState('Jaipur');
+  const [preferredDate, setPreferredDate] = useState('');
+  const [preferredTime, setPreferredTime] = useState('11:00 AM');
+  const [healthConcern, setHealthConcern] = useState('');
+  const [websiteStatus, setWebsiteStatus] = useState<WebsiteBookingStatus>('pending');
+  const [visitOutcome, setVisitOutcome] = useState<PatientVisitOutcome>('pending_visit');
+  const [notes, setNotes] = useState('');
+
+  const targetLocation = consultationType === 'clinic_visit' ? clinicLocation : city;
+  const isTuesdayBlocked =
+    consultationType === 'clinic_visit' &&
+    isTuesdayClosedCity(targetLocation) &&
+    isDateOnTuesday(preferredDate);
+
+  const handleSave = async () => {
+    const ok = await onSubmit({
+      patientName,
+      phone,
+      consultationType,
+      clinicLocation,
+      city,
+      preferredDate,
+      preferredTime,
+      healthConcern,
+      websiteStatus,
+      visitOutcome,
+      notes,
+    });
+    if (ok) {
+      setPatientName('');
+      setPhone('');
+      setHealthConcern('');
+      setPreferredDate('');
+      setPreferredTime('11:00 AM');
+      setNotes('');
+      setWebsiteStatus('pending');
+      setVisitOutcome('pending_visit');
+    }
+  };
+
+  return (
+    <DialogContent className="sm:max-w-[560px] max-h-[90vh] overflow-y-auto">
+      <DialogHeader>
+        <DialogTitle className="flex items-center gap-2 text-lg">
+          <Plus className="h-5 w-5 text-emerald-600" />
+          Create New Booking
+        </DialogTitle>
+        <DialogDescription>
+          Patient details, location, consultation mode and website status seedhe CRM mein save karein.
+        </DialogDescription>
+      </DialogHeader>
+
+      <div className="space-y-4 py-2 text-xs">
+        {/* Patient Name & Phone */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="space-y-1">
+            <label className="font-semibold text-foreground">
+              Patient Name <span className="text-rose-500">*</span>
+            </label>
+            <Input
+              value={patientName}
+              onChange={(e) => setPatientName(e.target.value)}
+              placeholder="e.g. Sunita Sharma"
+              className="h-9 text-xs"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label className="font-semibold text-foreground">
+              Mobile Number <span className="text-rose-500">*</span>
+            </label>
+            <Input
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="e.g. 9876543210"
+              className="h-9 text-xs font-mono"
+            />
+          </div>
+        </div>
+
+        {/* Consultation Mode */}
+        <div className="space-y-1.5">
+          <label className="font-semibold text-foreground">Consultation Mode</label>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setConsultationType('clinic_visit')}
+              className={cn(
+                'p-2.5 rounded-lg border flex items-center gap-2 text-left transition-all cursor-pointer',
+                consultationType === 'clinic_visit'
+                  ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 font-semibold ring-1 ring-amber-500'
+                  : 'border-border hover:bg-muted/50 text-muted-foreground'
+              )}
+            >
+              <Building2 className="h-4 w-4 text-amber-600 shrink-0" />
+              <div>
+                <div className="text-xs font-semibold">🏥 Clinic Visit</div>
+                <div className="text-[10px] text-muted-foreground">In-person Clinic Visit</div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setConsultationType('video_consultation')}
+              className={cn(
+                'p-2.5 rounded-lg border flex items-center gap-2 text-left transition-all cursor-pointer',
+                consultationType === 'video_consultation'
+                  ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/40 text-blue-900 dark:text-blue-200 font-semibold ring-1 ring-blue-500'
+                  : 'border-border hover:bg-muted/50 text-muted-foreground'
+              )}
+            >
+              <Video className="h-4 w-4 text-blue-600 shrink-0" />
+              <div>
+                <div className="text-xs font-semibold">📹 Video Call</div>
+                <div className="text-[10px] text-muted-foreground">Online Doctor Consult</div>
+              </div>
+            </button>
+          </div>
+        </div>
+
+        {/* City / Clinic Location */}
+        <div className="space-y-1.5">
+          <label className="font-semibold text-foreground">Clinic Location / City</label>
+          <div className="flex flex-wrap gap-1.5 mb-1.5">
+            {['Jaipur', 'Hisar', 'Delhi', 'Lucknow', 'Amritsar', 'Ludhiana', 'Patna', 'Ranchi', 'Rewari', 'Kolkata'].map(
+              (c) => (
+                <button
+                  key={c}
+                  type="button"
+                  onClick={() => {
+                    setCity(c);
+                    setClinicLocation(c);
+                  }}
+                  className={cn(
+                    'px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer',
+                    city.toLowerCase() === c.toLowerCase()
+                      ? 'bg-primary text-primary-foreground border-primary'
+                      : 'bg-muted/40 hover:bg-muted border-border text-foreground'
+                  )}
+                >
+                  {c}
+                </button>
+              )
+            )}
+          </div>
+          <Input
+            value={city}
+            onChange={(e) => {
+              setCity(e.target.value);
+              setClinicLocation(e.target.value);
+            }}
+            placeholder="Or type custom city..."
+            className="h-8 text-xs"
+          />
+        </div>
+
+        {/* Preferred Schedule (Date & Time) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="space-y-1">
+            <label className="font-semibold text-foreground">Preferred Date</label>
+            <div className="flex gap-1 mb-1">
+              <button
+                type="button"
+                onClick={() => setPreferredDate(getQuickDate(0))}
+                className="px-1.5 py-0.5 text-[10px] rounded bg-muted hover:bg-muted/80 text-foreground border border-border cursor-pointer"
+              >
+                Today
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreferredDate(getQuickDate(1))}
+                className="px-1.5 py-0.5 text-[10px] rounded bg-muted hover:bg-muted/80 text-foreground border border-border cursor-pointer"
+              >
+                Tomorrow
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreferredDate(getQuickDate(2))}
+                className="px-1.5 py-0.5 text-[10px] rounded bg-muted hover:bg-muted/80 text-foreground border border-border cursor-pointer"
+              >
+                +2 Days
+              </button>
+            </div>
+            <div className="flex gap-1.5">
+              <Input
+                value={preferredDate}
+                onChange={(e) => setPreferredDate(e.target.value)}
+                placeholder="e.g. 2 Dec 2026"
+                className="h-8 text-xs"
+              />
+              <Input
+                type="date"
+                className="w-10 px-1.5 text-xs h-8 cursor-pointer shrink-0"
+                title="Pick from calendar"
+                onChange={(e) => {
+                  if (e.target.value) {
+                    const parts = e.target.value.split('-');
+                    if (parts.length === 3) {
+                      const year = parseInt(parts[0], 10);
+                      const month = parseInt(parts[1], 10) - 1;
+                      const day = parseInt(parts[2], 10);
+                      const d = new Date(year, month, day);
+                      const monthNames = [
+                        'January', 'February', 'March', 'April', 'May', 'June',
+                        'July', 'August', 'September', 'October', 'November', 'December',
+                      ];
+                      setPreferredDate(`${day} ${monthNames[d.getMonth()]} ${year}`);
+                    }
+                  }
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <label className="font-semibold text-foreground">Preferred Time</label>
+            <div className="flex gap-1 mb-1">
+              {['11:00 AM', '01:00 PM', '04:00 PM', '06:00 PM'].map((slot) => (
+                <button
+                  key={slot}
+                  type="button"
+                  onClick={() => setPreferredTime(slot)}
+                  className={cn(
+                    'px-1.5 py-0.5 text-[10px] rounded border transition-colors cursor-pointer',
+                    preferredTime === slot
+                      ? 'bg-primary text-primary-foreground border-primary'
+                      : 'bg-muted hover:bg-muted/80 border-border text-foreground'
+                  )}
+                >
+                  {slot}
+                </button>
+              ))}
+            </div>
+            <Input
+              value={preferredTime}
+              onChange={(e) => setPreferredTime(e.target.value)}
+              placeholder="e.g. 11:30 AM"
+              className="h-8 text-xs"
+            />
+          </div>
+        </div>
+
+        {isTuesdayBlocked && (
+          <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-300 text-rose-800 flex items-start gap-2 text-[11px]">
+            <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+            <div>
+              <strong>Tuesday Clinic Closed:</strong> <strong>{targetLocation}</strong> Clinic Tuesday (मंगलवार) ko band rehta hai. Kripya kisi aur din (Wednesday se Monday) ki date chunein. (Hisar aur Jaipur clinics 7 days open rehte hain.)
+            </div>
+          </div>
+        )}
+
+        {/* Health Concern */}
+        <div className="space-y-1.5">
+          <label className="font-semibold text-foreground">Health Concern / Disease</label>
+          <div className="flex flex-wrap gap-1 mb-1">
+            {[
+              'Infertility / Conceiving Issue',
+              'Tubal Blockage',
+              'PCOD / PCOS',
+              'White Discharge',
+              'Irregular Periods',
+              'Low AMH / Egg Quality',
+              'Male Infertility / Nil Sperm',
+            ].map((chip) => (
+              <button
+                key={chip}
+                type="button"
+                onClick={() => setHealthConcern(chip)}
+                className={cn(
+                  'px-2 py-0.5 text-[10px] rounded-md border transition-colors cursor-pointer',
+                  healthConcern === chip
+                    ? 'bg-purple-100 text-purple-900 border-purple-300 font-medium'
+                    : 'bg-muted/40 hover:bg-muted border-border text-muted-foreground'
+                )}
+              >
+                {chip}
+              </button>
+            ))}
+          </div>
+          <Input
+            value={healthConcern}
+            onChange={(e) => setHealthConcern(e.target.value)}
+            placeholder="Type patient's condition or disease..."
+            className="h-8 text-xs"
+          />
+        </div>
+
+        {/* Website Status & Patient Visit Outcome */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg border bg-muted/20">
+          <div className="space-y-1">
+            <label className="font-semibold text-foreground flex items-center gap-1">
+              <Globe className="h-3.5 w-3.5 text-emerald-600" />
+              Website Booking Status
+            </label>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setWebsiteStatus('pending')}
+                className={cn(
+                  'p-2 rounded border text-center transition-all cursor-pointer text-xs',
+                  websiteStatus === 'pending'
+                    ? 'border-amber-500 bg-amber-50 text-amber-900 font-semibold'
+                    : 'border-border text-muted-foreground hover:bg-muted'
+                )}
+              >
+                ⏳ Pending
+              </button>
+              <button
+                type="button"
+                onClick={() => setWebsiteStatus('done')}
+                className={cn(
+                  'p-2 rounded border text-center transition-all cursor-pointer text-xs',
+                  websiteStatus === 'done'
+                    ? 'border-emerald-500 bg-emerald-50 text-emerald-900 font-semibold'
+                    : 'border-border text-muted-foreground hover:bg-muted'
+                )}
+              >
+                🌐 Done
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <label className="font-semibold text-foreground flex items-center gap-1">
+              <CheckCheck className="h-3.5 w-3.5 text-emerald-600" />
+              Patient Outcome
+            </label>
+            <select
+              value={visitOutcome}
+              onChange={(e) => setVisitOutcome(e.target.value as PatientVisitOutcome)}
+              className="w-full h-9 rounded-md border border-input bg-background px-2 py-1 text-xs text-foreground focus:outline-hidden"
+            >
+              <option value="pending_visit">🕒 Awaiting Visit (Visit Baaki Hai)</option>
+              <option value="converted">✅ Converted (Treatment Shuru)</option>
+              <option value="non_converted">⚠️ Non Converted (Aaye par dawa nahi li)</option>
+              <option value="not_visited">❌ Not Visited (No-Show / Nahi Aaye)</option>
+            </select>
+          </div>
+        </div>
+
+        {/* Notes */}
+        <div className="space-y-1">
+          <label className="font-semibold text-foreground">Follow-up Notes</label>
+          <Textarea
+            rows={2}
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            placeholder="Add any special instructions or doctor preference..."
+            className="text-xs"
+          />
+        </div>
+      </div>
+
+      <DialogFooter>
+        <Button variant="outline" onClick={onClose} disabled={creating}>
+          Cancel
+        </Button>
+        <Button
+          onClick={handleSave}
+          disabled={creating || !patientName.trim() || !phone.trim()}
+          className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold gap-1.5"
+        >
+          {creating ? (
+            <>
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              Saving Booking...
+            </>
+          ) : (
+            <>
+              <Plus className="h-4 w-4" />
+              Save Booking
+            </>
+          )}
+        </Button>
+      </DialogFooter>
+    </DialogContent>
+  );
+}
+
 export default function BookingsPage() {
   const router = useRouter();
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
   const { account, accountRole, user, profile } = useAuth();
   const { activeClinics } = useClinics();
 
@@ -990,6 +1399,8 @@ export default function BookingsPage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
+  const [visibleBookingsCount, setVisibleBookingsCount] = useState<number>(100);
   const [statusFilter, setStatusFilter] = useState<'all' | BookingStatus>('all');
   const [typeFilter, setTypeFilter] = useState<'all' | 'clinic_visit' | 'video_consultation'>('all');
   const [websiteFilter, setWebsiteFilter] = useState<'all' | 'done' | 'pending'>('all');
@@ -1017,17 +1428,6 @@ export default function BookingsPage() {
 
   // New Booking Modal state
   const [createModalOpen, setCreateModalOpen] = useState(false);
-  const [newPatientName, setNewPatientName] = useState('');
-  const [newPhone, setNewPhone] = useState('');
-  const [newConsultationType, setNewConsultationType] = useState<ConsultationType>('clinic_visit');
-  const [newClinicLocation, setNewClinicLocation] = useState('Jaipur');
-  const [newCity, setNewCity] = useState('Jaipur');
-  const [newPreferredDate, setNewPreferredDate] = useState('');
-  const [newPreferredTime, setNewPreferredTime] = useState('11:00 AM');
-  const [newHealthConcern, setNewHealthConcern] = useState('');
-  const [newWebsiteStatus, setNewWebsiteStatus] = useState<WebsiteBookingStatus>('pending');
-  const [newVisitOutcome, setNewVisitOutcome] = useState<PatientVisitOutcome>('pending_visit');
-  const [newNotes, setNewNotes] = useState('');
   const [creatingBooking, setCreatingBooking] = useState(false);
 
   // Tags state
@@ -1101,54 +1501,84 @@ export default function BookingsPage() {
   const fetchBookings = useCallback(async () => {
     if (!account?.id) return;
     try {
-      const { data, error } = await supabase
-        .from('bookings')
-        .select('*')
-        .eq('account_id', account.id)
-        .order('created_at', { ascending: false });
+      // Paginated bookings load so >1000 bookings are never cut off
+      const bookingsList: Booking[] = [];
+      let offset = 0;
+      let fetchError: any = null;
 
-      if (error) {
-        console.error('[bookings] fetch error:', error);
+      while (true) {
+        const { data, error } = await supabase
+          .from('bookings')
+          .select('*')
+          .eq('account_id', account.id)
+          .order('created_at', { ascending: false })
+          .range(offset, offset + 999);
+
+        if (error) {
+          fetchError = error;
+          break;
+        }
+        if (!data || data.length === 0) break;
+        bookingsList.push(...data);
+        if (data.length < 1000) break;
+        offset += 1000;
+        if (offset >= 20000) break;
+      }
+
+      if (fetchError && bookingsList.length === 0) {
+        console.error('[bookings] fetch error:', fetchError);
         toast.error('Failed to load appointments');
       } else {
-        const bookingsList = data || [];
         setBookings(bookingsList);
 
-        // Fetch contact tags & contact notes for all contacts associated with these bookings
+        // Fetch contact tags & contact notes in parallel 250-ID chunks so >1000 rows or URL limits never drop tags
         const contactIds = Array.from(
           new Set(bookingsList.map((b) => b.contact_id).filter(Boolean))
         ) as string[];
 
         if (contactIds.length > 0) {
-          const [ctRes, cnRes] = await Promise.all([
-            supabase
-              .from('contact_tags')
-              .select('contact_id, tag_id')
-              .in('contact_id', contactIds),
-            supabase
-              .from('contact_notes')
-              .select('id, contact_id, note_text, created_at')
-              .in('contact_id', contactIds)
-              .order('created_at', { ascending: false }),
-          ]);
+          const CHUNK_SIZE = 250;
+          const ctMap: Record<string, string[]> = {};
+          const cnMap: Record<string, { id: string; note_text: string; created_at: string }[]> = {};
+          const chunkTasks: Promise<void>[] = [];
 
-          if (!ctRes.error && ctRes.data) {
-            const map: Record<string, string[]> = {};
-            ctRes.data.forEach((ct) => {
-              if (!map[ct.contact_id]) map[ct.contact_id] = [];
-              map[ct.contact_id].push(ct.tag_id);
-            });
-            setContactTagsMap(map);
+          for (let i = 0; i < contactIds.length; i += CHUNK_SIZE) {
+            const chunk = contactIds.slice(i, i + CHUNK_SIZE);
+            chunkTasks.push(
+              Promise.all([
+                supabase
+                  .from('contact_tags')
+                  .select('contact_id, tag_id')
+                  .in('contact_id', chunk)
+                  .range(0, 999),
+                supabase
+                  .from('contact_notes')
+                  .select('id, contact_id, note_text, created_at')
+                  .in('contact_id', chunk)
+                  .order('created_at', { ascending: false })
+                  .range(0, 999),
+              ]).then(([ctRes, cnRes]) => {
+                if (!ctRes.error && ctRes.data) {
+                  ctRes.data.forEach((ct) => {
+                    if (!ctMap[ct.contact_id]) ctMap[ct.contact_id] = [];
+                    if (!ctMap[ct.contact_id].includes(ct.tag_id)) {
+                      ctMap[ct.contact_id].push(ct.tag_id);
+                    }
+                  });
+                }
+                if (!cnRes.error && cnRes.data) {
+                  cnRes.data.forEach((cn) => {
+                    if (!cnMap[cn.contact_id]) cnMap[cn.contact_id] = [];
+                    cnMap[cn.contact_id].push(cn);
+                  });
+                }
+              })
+            );
           }
 
-          if (!cnRes.error && cnRes.data) {
-            const cnMap: Record<string, { id: string; note_text: string; created_at: string }[]> = {};
-            cnRes.data.forEach((cn) => {
-              if (!cnMap[cn.contact_id]) cnMap[cn.contact_id] = [];
-              cnMap[cn.contact_id].push(cn);
-            });
-            setContactNotesMap(cnMap);
-          }
+          await Promise.all(chunkTasks);
+          setContactTagsMap(ctMap);
+          setContactNotesMap(cnMap);
         }
       }
     } catch (err) {
@@ -1183,7 +1613,7 @@ export default function BookingsPage() {
     fetchTags();
   }, [fetchBookings, fetchTags]);
 
-  // Realtime subscription for instant updates when AI books an appointment
+  // Realtime subscription for instant incremental updates (avoids slow full-table reload on every change)
   useEffect(() => {
     if (!account?.id) return;
 
@@ -1197,8 +1627,22 @@ export default function BookingsPage() {
           table: 'bookings',
           filter: `account_id=eq.${account.id}`,
         },
-        () => {
-          fetchBookings();
+        (payload) => {
+          if (payload.eventType === 'INSERT' && payload.new) {
+            const newRow = payload.new as Booking;
+            setBookings((prev) => {
+              if (prev.some((b) => b.id === newRow.id)) return prev;
+              return [newRow, ...prev];
+            });
+          } else if (payload.eventType === 'UPDATE' && payload.new) {
+            const updatedRow = payload.new as Booking;
+            setBookings((prev) => prev.map((b) => (b.id === updatedRow.id ? updatedRow : b)));
+          } else if (payload.eventType === 'DELETE' && payload.old) {
+            const oldId = (payload.old as { id?: string }).id;
+            if (oldId) {
+              setBookings((prev) => prev.filter((b) => b.id !== oldId));
+            }
+          }
         }
       )
       .subscribe();
@@ -1206,7 +1650,7 @@ export default function BookingsPage() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [account?.id, supabase, fetchBookings]);
+  }, [account?.id, supabase]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -1400,134 +1844,146 @@ export default function BookingsPage() {
     }
   };
 
-  const handleCreateBooking = async () => {
-    if (!account?.id) {
-      toast.error('Account reference load nahi ho saka');
-      return;
-    }
-    const cleanName = newPatientName.trim();
-    const cleanPhone = newPhone.trim().replace(/\s+/g, '');
+  const handleCreateBooking = useCallback(
+    async (values: CreateBookingFormValues): Promise<boolean> => {
+      if (!account?.id) {
+        toast.error('Account reference load nahi ho saka');
+        return false;
+      }
+      const cleanName = values.patientName.trim();
+      const cleanPhone = values.phone.trim().replace(/\s+/g, '');
 
-    if (!cleanName) {
-      toast.error('Please enter patient name');
-      return;
-    }
-    if (!cleanPhone || cleanPhone.length < 10) {
-      toast.error('Please enter valid 10-digit mobile number');
-      return;
-    }
-
-    setCreatingBooking(true);
-    try {
-      // 1. Find or create contact
-      let contactId: string | null = null;
-      try {
-        const last10 = cleanPhone.replace(/\D/g, '').slice(-10);
-        const { data: existingContacts } = await supabase
-          .from('contacts')
-          .select('id')
-          .eq('account_id', account.id)
-          .ilike('phone', `%${last10}%`)
-          .limit(1);
-
-        if (existingContacts && existingContacts[0]) {
-          contactId = existingContacts[0].id;
-        } else {
-          const { data: newContact } = await supabase
-            .from('contacts')
-            .insert({
-              account_id: account.id,
-              name: cleanName,
-              phone: cleanPhone,
-              company: newConsultationType === 'clinic_visit' ? newClinicLocation : newCity,
-            })
-            .select('id')
-            .single();
-
-          if (newContact) {
-            contactId = newContact.id;
-          }
-        }
-      } catch (cErr) {
-        console.warn('[bookings] contact find/create notice:', cErr);
+      if (!cleanName) {
+        toast.error('Please enter patient name');
+        return false;
+      }
+      if (!cleanPhone || cleanPhone.length < 10) {
+        toast.error('Please enter valid 10-digit mobile number');
+        return false;
       }
 
-      // 2. Generate unique booking_query_id
-      const queryId = `GYN-${Math.floor(1000 + Math.random() * 9000)}`;
+      const resolvedDate = values.preferredDate.trim() || getQuickDate(0);
+      const targetLoc = values.consultationType === 'clinic_visit' ? values.clinicLocation : values.city;
+      if (
+        values.consultationType === 'clinic_visit' &&
+        isTuesdayClosedCity(targetLoc) &&
+        isDateOnTuesday(resolvedDate)
+      ) {
+        toast.error(
+          `Tuesday ko ${targetLoc} Clinic band rehta hai! Kripya kisi aur din ki date chunein.`
+        );
+        return false;
+      }
 
-      // 3. Prepare notes with metadata
-      const metaPrefix = `[Website: ${newWebsiteStatus.toUpperCase()}] [Outcome: ${newVisitOutcome.toUpperCase()}]`;
-      const combinedNotes = newNotes.trim() ? `${metaPrefix} ${newNotes.trim()}` : metaPrefix;
+      setCreatingBooking(true);
+      try {
+        // 1. Find or create contact
+        let contactId: string | null = null;
+        try {
+          const last10 = cleanPhone.replace(/\D/g, '').slice(-10);
+          const { data: existingContacts } = await supabase
+            .from('contacts')
+            .select('id')
+            .eq('account_id', account.id)
+            .ilike('phone', `%${last10}%`)
+            .limit(1);
 
-      const payload: Record<string, any> = {
-        account_id: account.id,
-        contact_id: contactId,
-        booking_query_id: queryId,
-        patient_name: cleanName,
-        phone: cleanPhone,
-        city: newConsultationType === 'clinic_visit' ? newClinicLocation : newCity || 'Online',
-        consultation_type: newConsultationType,
-        clinic_location: newConsultationType === 'clinic_visit' ? newClinicLocation : null,
-        preferred_date: newPreferredDate.trim() || getQuickDate(0),
-        preferred_time: newPreferredTime.trim() || '11:00 AM',
-        health_concern: newHealthConcern.trim() || null,
-        status: 'confirmed',
-        website_status: newWebsiteStatus,
-        visit_outcome: newVisitOutcome,
-        notes: combinedNotes,
-      };
+          if (existingContacts && existingContacts[0]) {
+            contactId = existingContacts[0].id;
+          } else {
+            const { data: newContact } = await supabase
+              .from('contacts')
+              .insert({
+                account_id: account.id,
+                name: cleanName,
+                phone: cleanPhone,
+                company:
+                  values.consultationType === 'clinic_visit' ? values.clinicLocation : values.city,
+              })
+              .select('id')
+              .single();
 
-      let insertedBooking: Booking | null = null;
+            if (newContact) {
+              contactId = newContact.id;
+            }
+          }
+        } catch (cErr) {
+          console.warn('[bookings] contact find/create notice:', cErr);
+        }
 
-      const { data: directInsert, error: directErr } = await supabase
-        .from('bookings')
-        .insert(payload)
-        .select('*')
-        .single();
+        // 2. Generate unique booking_query_id
+        const queryId = `GYN-${Math.floor(1000 + Math.random() * 9000)}`;
 
-      if (directErr) {
-        console.warn('[bookings] direct insert failed, retrying without new columns:', directErr);
-        delete payload.website_status;
-        delete payload.visit_outcome;
-        const { data: fallbackInsert, error: fbErr } = await supabase
+        // 3. Prepare notes with metadata
+        const metaPrefix = `[Website: ${values.websiteStatus.toUpperCase()}] [Outcome: ${values.visitOutcome.toUpperCase()}]`;
+        const combinedNotes = values.notes.trim() ? `${metaPrefix} ${values.notes.trim()}` : metaPrefix;
+
+        const payload: Record<string, any> = {
+          account_id: account.id,
+          contact_id: contactId,
+          booking_query_id: queryId,
+          patient_name: cleanName,
+          phone: cleanPhone,
+          city: values.consultationType === 'clinic_visit' ? values.clinicLocation : values.city || 'Online',
+          consultation_type: values.consultationType,
+          clinic_location: values.consultationType === 'clinic_visit' ? values.clinicLocation : null,
+          preferred_date: resolvedDate,
+          preferred_time: values.preferredTime.trim() || '11:00 AM',
+          health_concern: values.healthConcern.trim() || null,
+          status: 'confirmed',
+          website_status: values.websiteStatus,
+          visit_outcome: values.visitOutcome,
+          notes: combinedNotes,
+        };
+
+        let insertedBooking: Booking | null = null;
+
+        const { data: directInsert, error: directErr } = await supabase
           .from('bookings')
           .insert(payload)
           .select('*')
           .single();
 
-        if (fbErr) throw fbErr;
-        insertedBooking = {
-          ...fallbackInsert,
-          website_status: newWebsiteStatus,
-          visit_outcome: newVisitOutcome,
-        };
-      } else {
-        insertedBooking = directInsert;
+        if (directErr) {
+          console.warn('[bookings] direct insert failed, retrying without new columns:', directErr);
+          delete payload.website_status;
+          delete payload.visit_outcome;
+          const { data: fallbackInsert, error: fbErr } = await supabase
+            .from('bookings')
+            .insert(payload)
+            .select('*')
+            .single();
+
+          if (fbErr) throw fbErr;
+          insertedBooking = {
+            ...fallbackInsert,
+            website_status: values.websiteStatus,
+            visit_outcome: values.visitOutcome,
+          };
+        } else {
+          insertedBooking = directInsert;
+        }
+
+        if (insertedBooking) {
+          setBookings((prev) => {
+            if (prev.some((b) => b.id === insertedBooking!.id)) return prev;
+            return [insertedBooking!, ...prev];
+          });
+        }
+
+        toast.success(`New booking successfully saved! (ID: ${queryId})`);
+        setCreateModalOpen(false);
+        return true;
+      } catch (err: any) {
+        console.error('[bookings] create error:', err);
+        toast.error(err?.message || 'Booking save karne mein error aayi');
+        return false;
+      } finally {
+        setCreatingBooking(false);
       }
-
-      if (insertedBooking) {
-        setBookings((prev) => [insertedBooking!, ...prev]);
-      }
-
-      toast.success(`New booking successfully saved! (ID: ${queryId})`);
-      setCreateModalOpen(false);
-
-      // Reset form
-      setNewPatientName('');
-      setNewPhone('');
-      setNewHealthConcern('');
-      setNewPreferredDate('');
-      setNewPreferredTime('11:00 AM');
-      setNewNotes('');
-      setNewWebsiteStatus('pending');
-      setNewVisitOutcome('pending_visit');
-    } catch (err: any) {
-      console.error('[bookings] create error:', err);
-      toast.error(err?.message || 'Booking save karne mein error aayi');
-    } finally {
-      setCreatingBooking(false);
-    }
-  };
+    },
+    [account?.id, supabase]
+  );
 
   const handleOpenScheduleModal = (booking: Booking) => {
     setEditingScheduleBooking(booking);
@@ -2291,9 +2747,9 @@ export default function BookingsPage() {
     [dateFilter, specificScheduleDate]
   );
 
-  // Filtered list
+  // Filtered list (uses deferredSearch so typing stays 0ms responsive)
   const filteredBookings = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return bookings.filter((b) => {
       if (statusFilter !== 'all' && b.status !== statusFilter) return false;
       if (typeFilter !== 'all' && b.consultation_type !== typeFilter) return false;
@@ -2337,7 +2793,7 @@ export default function BookingsPage() {
     });
   }, [
     bookings,
-    search,
+    deferredSearch,
     statusFilter,
     typeFilter,
     websiteFilter,
@@ -2349,6 +2805,14 @@ export default function BookingsPage() {
     tagsMap,
     getEffectiveBookingNotes,
   ]);
+
+  useEffect(() => {
+    setVisibleBookingsCount(100);
+  }, [deferredSearch, statusFilter, typeFilter, websiteFilter, outcomeFilters, clinicFilter, dateFilter, specificScheduleDate, selectedTagFilter]);
+
+  const visibleBookings = useMemo(() => {
+    return filteredBookings.slice(0, visibleBookingsCount);
+  }, [filteredBookings, visibleBookingsCount]);
 
   // Stats
   const stats = useMemo(() => {
@@ -3369,6 +3833,7 @@ export default function BookingsPage() {
             </p>
           </div>
         ) : (
+          <>
           <div className="overflow-x-auto">
             <Table>
               <TableHeader>
@@ -3399,7 +3864,7 @@ export default function BookingsPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filteredBookings.map((b) => {
+                {visibleBookings.map((b) => {
                   const phoneDigits = b.phone.replace(/\D/g, '');
                   const waUrl = `https://wa.me/${phoneDigits}`;
                   const isClinic = b.consultation_type === 'clinic_visit';
@@ -4076,6 +4541,34 @@ export default function BookingsPage() {
               </TableBody>
             </Table>
           </div>
+          {filteredBookings.length > visibleBookingsCount && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-t bg-muted/30 text-xs">
+              <span className="text-muted-foreground">
+                Showing <strong>{visibleBookings.length}</strong> of <strong>{filteredBookings.length}</strong> appointments
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setVisibleBookingsCount((prev) => prev + 100)}
+                  className="h-7 text-xs cursor-pointer"
+                >
+                  Show 100 More
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setVisibleBookingsCount(filteredBookings.length)}
+                  className="h-7 text-xs text-primary hover:bg-primary/10 cursor-pointer"
+                >
+                  Show All ({filteredBookings.length})
+                </Button>
+              </div>
+            </div>
+          )}
+          </>
         )}
       </div>
 
@@ -4245,6 +4738,18 @@ export default function BookingsPage() {
                 Reset to Flexible
               </Button>
             </div>
+
+            {editingScheduleBooking?.consultation_type === 'clinic_visit' &&
+              isTuesdayClosedCity(editingScheduleBooking.clinic_location || editingScheduleBooking.city) &&
+              isDateOnTuesday(scheduleDateDraft) && (
+                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-300 text-rose-800 flex items-start gap-2 text-[11px]">
+                  <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+                  <div>
+                    <strong>Tuesday Clinic Closed:</strong>{' '}
+                    <strong>{editingScheduleBooking.clinic_location || editingScheduleBooking.city}</strong> Clinic Tuesday ko band rehta hai. Kripya koi aur din select karein. (Hisar aur Jaipur 7 days open rehte hain.)
+                  </div>
+                </div>
+              )}
           </div>
 
           <DialogFooter className="flex sm:justify-between items-center">
@@ -4897,317 +5402,13 @@ export default function BookingsPage() {
 
       {/* Create New Booking Modal */}
       <Dialog open={createModalOpen} onOpenChange={setCreateModalOpen}>
-        <DialogContent className="sm:max-w-[560px] max-h-[90vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-lg">
-              <Plus className="h-5 w-5 text-emerald-600" />
-              Create New Booking
-            </DialogTitle>
-            <DialogDescription>
-              Patient details, location, consultation mode and website status seedhe CRM mein save karein.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-4 py-2 text-xs">
-            {/* Patient Name & Phone */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <label className="font-semibold text-foreground">
-                  Patient Name <span className="text-rose-500">*</span>
-                </label>
-                <Input
-                  value={newPatientName}
-                  onChange={(e) => setNewPatientName(e.target.value)}
-                  placeholder="e.g. Sunita Sharma"
-                  className="h-9 text-xs"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="font-semibold text-foreground">
-                  Mobile Number <span className="text-rose-500">*</span>
-                </label>
-                <Input
-                  value={newPhone}
-                  onChange={(e) => setNewPhone(e.target.value)}
-                  placeholder="e.g. 9876543210"
-                  className="h-9 text-xs font-mono"
-                />
-              </div>
-            </div>
-
-            {/* Consultation Mode */}
-            <div className="space-y-1.5">
-              <label className="font-semibold text-foreground">
-                Consultation Mode
-              </label>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setNewConsultationType('clinic_visit')}
-                  className={cn(
-                    'p-2.5 rounded-lg border flex items-center gap-2 text-left transition-all cursor-pointer',
-                    newConsultationType === 'clinic_visit'
-                      ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 font-semibold ring-1 ring-amber-500'
-                      : 'border-border hover:bg-muted/50 text-muted-foreground'
-                  )}
-                >
-                  <Building2 className="h-4 w-4 text-amber-600 shrink-0" />
-                  <div>
-                    <div className="text-xs font-semibold">🏥 Clinic Visit</div>
-                    <div className="text-[10px] text-muted-foreground">In-person Clinic Visit</div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setNewConsultationType('video_consultation')}
-                  className={cn(
-                    'p-2.5 rounded-lg border flex items-center gap-2 text-left transition-all cursor-pointer',
-                    newConsultationType === 'video_consultation'
-                      ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/40 text-blue-900 dark:text-blue-200 font-semibold ring-1 ring-blue-500'
-                      : 'border-border hover:bg-muted/50 text-muted-foreground'
-                  )}
-                >
-                  <Video className="h-4 w-4 text-blue-600 shrink-0" />
-                  <div>
-                    <div className="text-xs font-semibold">📹 Video Call</div>
-                    <div className="text-[10px] text-muted-foreground">Online Doctor Consult</div>
-                  </div>
-                </button>
-              </div>
-            </div>
-
-            {/* City / Clinic Location */}
-            <div className="space-y-1.5">
-              <label className="font-semibold text-foreground">
-                Clinic Location / City
-              </label>
-              <div className="flex flex-wrap gap-1.5 mb-1.5">
-                {['Jaipur', 'Delhi', 'Lucknow', 'Amritsar', 'Ludhiana', 'Chandigarh', 'Indore', 'Patna', 'Rewari'].map(
-                  (city) => (
-                    <button
-                      key={city}
-                      type="button"
-                      onClick={() => {
-                        setNewCity(city);
-                        setNewClinicLocation(city);
-                      }}
-                      className={cn(
-                        'px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer',
-                        newCity.toLowerCase() === city.toLowerCase()
-                          ? 'bg-primary text-primary-foreground border-primary'
-                          : 'bg-muted/40 hover:bg-muted border-border text-foreground'
-                      )}
-                    >
-                      {city}
-                    </button>
-                  )
-                )}
-              </div>
-              <Input
-                value={newCity}
-                onChange={(e) => {
-                  setNewCity(e.target.value);
-                  setNewClinicLocation(e.target.value);
-                }}
-                placeholder="Or type custom city..."
-                className="h-8 text-xs"
-              />
-            </div>
-
-            {/* Preferred Schedule (Date & Time) */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <label className="font-semibold text-foreground">Preferred Date</label>
-                <div className="flex gap-1 mb-1">
-                  <button
-                    type="button"
-                    onClick={() => setNewPreferredDate(getQuickDate(0))}
-                    className="px-1.5 py-0.5 text-[10px] rounded bg-muted hover:bg-muted/80 text-foreground border border-border cursor-pointer"
-                  >
-                    Today
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setNewPreferredDate(getQuickDate(1))}
-                    className="px-1.5 py-0.5 text-[10px] rounded bg-muted hover:bg-muted/80 text-foreground border border-border cursor-pointer"
-                  >
-                    Tomorrow
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setNewPreferredDate(getQuickDate(2))}
-                    className="px-1.5 py-0.5 text-[10px] rounded bg-muted hover:bg-muted/80 text-foreground border border-border cursor-pointer"
-                  >
-                    +2 Days
-                  </button>
-                </div>
-                <Input
-                  value={newPreferredDate}
-                  onChange={(e) => setNewPreferredDate(e.target.value)}
-                  placeholder="e.g. 21 Nov 2026"
-                  className="h-8 text-xs"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="font-semibold text-foreground">Preferred Time</label>
-                <div className="flex gap-1 mb-1">
-                  {['11:00 AM', '01:00 PM', '04:00 PM', '06:00 PM'].map((slot) => (
-                    <button
-                      key={slot}
-                      type="button"
-                      onClick={() => setNewPreferredTime(slot)}
-                      className={cn(
-                        'px-1.5 py-0.5 text-[10px] rounded border transition-colors cursor-pointer',
-                        newPreferredTime === slot
-                          ? 'bg-primary text-primary-foreground border-primary'
-                          : 'bg-muted hover:bg-muted/80 border-border text-foreground'
-                      )}
-                    >
-                      {slot}
-                    </button>
-                  ))}
-                </div>
-                <Input
-                  value={newPreferredTime}
-                  onChange={(e) => setNewPreferredTime(e.target.value)}
-                  placeholder="e.g. 11:30 AM"
-                  className="h-8 text-xs"
-                />
-              </div>
-            </div>
-
-            {/* Health Concern */}
-            <div className="space-y-1.5">
-              <label className="font-semibold text-foreground">Health Concern / Disease</label>
-              <div className="flex flex-wrap gap-1 mb-1">
-                {[
-                  'Infertility / Conceiving Issue',
-                  'Tubal Blockage',
-                  'PCOD / PCOS',
-                  'White Discharge',
-                  'Irregular Periods',
-                  'Low AMH / Egg Quality',
-                  'Male Infertility / Nil Sperm',
-                ].map((chip) => (
-                  <button
-                    key={chip}
-                    type="button"
-                    onClick={() => setNewHealthConcern(chip)}
-                    className={cn(
-                      'px-2 py-0.5 text-[10px] rounded-md border transition-colors cursor-pointer',
-                      newHealthConcern === chip
-                        ? 'bg-purple-100 text-purple-900 border-purple-300 font-medium'
-                        : 'bg-muted/40 hover:bg-muted border-border text-muted-foreground'
-                    )}
-                  >
-                    {chip}
-                  </button>
-                ))}
-              </div>
-              <Input
-                value={newHealthConcern}
-                onChange={(e) => setNewHealthConcern(e.target.value)}
-                placeholder="Type patient's condition or disease..."
-                className="h-8 text-xs"
-              />
-            </div>
-
-            {/* Website Status & Patient Visit Outcome */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg border bg-muted/20">
-              <div className="space-y-1">
-                <label className="font-semibold text-foreground flex items-center gap-1">
-                  <Globe className="h-3.5 w-3.5 text-emerald-600" />
-                  Website Booking Status
-                </label>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setNewWebsiteStatus('pending')}
-                    className={cn(
-                      'p-2 rounded border text-center transition-all cursor-pointer text-xs',
-                      newWebsiteStatus === 'pending'
-                        ? 'border-amber-500 bg-amber-50 text-amber-900 font-semibold'
-                        : 'border-border text-muted-foreground hover:bg-muted'
-                    )}
-                  >
-                    ⏳ Pending
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setNewWebsiteStatus('done')}
-                    className={cn(
-                      'p-2 rounded border text-center transition-all cursor-pointer text-xs',
-                      newWebsiteStatus === 'done'
-                        ? 'border-emerald-500 bg-emerald-50 text-emerald-900 font-semibold'
-                        : 'border-border text-muted-foreground hover:bg-muted'
-                    )}
-                  >
-                    🌐 Done
-                  </button>
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <label className="font-semibold text-foreground flex items-center gap-1">
-                  <CheckCheck className="h-3.5 w-3.5 text-emerald-600" />
-                  Patient Outcome
-                </label>
-                <select
-                  value={newVisitOutcome}
-                  onChange={(e) => setNewVisitOutcome(e.target.value as PatientVisitOutcome)}
-                  className="w-full h-9 rounded-md border border-input bg-background px-2 py-1 text-xs text-foreground focus:outline-hidden"
-                >
-                  <option value="pending_visit">🕒 Awaiting Visit (Visit Baaki Hai)</option>
-                  <option value="converted">✅ Converted (Treatment Shuru)</option>
-                  <option value="non_converted">⚠️ Non Converted (Aaye par dawa nahi li)</option>
-                  <option value="not_visited">❌ Not Visited (No-Show / Nahi Aaye)</option>
-                </select>
-              </div>
-            </div>
-
-            {/* Notes */}
-            <div className="space-y-1">
-              <label className="font-semibold text-foreground">Follow-up Notes</label>
-              <Textarea
-                rows={2}
-                value={newNotes}
-                onChange={(e) => setNewNotes(e.target.value)}
-                placeholder="Add any special instructions or doctor preference..."
-                className="text-xs"
-              />
-            </div>
-          </div>
-
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => setCreateModalOpen(false)}
-              disabled={creatingBooking}
-            >
-              Cancel
-            </Button>
-            <Button
-              onClick={handleCreateBooking}
-              disabled={creatingBooking || !newPatientName.trim() || !newPhone.trim()}
-              className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold gap-1.5"
-            >
-              {creatingBooking ? (
-                <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  Saving Booking...
-                </>
-              ) : (
-                <>
-                  <Plus className="h-4 w-4" />
-                  Save Booking
-                </>
-              )}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
+        {createModalOpen && (
+          <CreateBookingDialogContent
+            creating={creatingBooking}
+            onSubmit={handleCreateBooking}
+            onClose={() => setCreateModalOpen(false)}
+          />
+        )}
       </Dialog>
     </div>
   );

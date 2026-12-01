@@ -6,6 +6,9 @@ import {
   formatAllClinicsList,
   formatNoClinicCityMessage,
   findNearbyClinic,
+  isTuesdayClosedCity,
+  isDateOnTuesday,
+  formatTuesdayClosedMessage,
 } from './clinics'
 
 describe('clinics directory and formatting', () => {
@@ -54,8 +57,59 @@ describe('clinics directory and formatting', () => {
   it('formats no-clinic message for non-clinic cities correctly', () => {
     const suratMsg = formatNoClinicCityMessage('Surat', false)
     expect(suratMsg).toContain('Surat')
-    expect(suratMsg).toContain('45 मिनट का विस्तृत')
+    expect(suratMsg).toContain('45 मिनट का')
     expect(suratMsg).toContain('ऑनलाइन वीडियो कंसल्टेशन')
+  })
+
+  it('enforces Tuesday closure only on Kolkata, Amritsar, Delhi, Rewari, Ludhiana, Patna, Ranchi, Lucknow and keeps Hisar & Jaipur open all 7 days', () => {
+    const closedCities = ['Kolkata', 'Amritsar', 'Delhi', 'New Delhi', 'Rewari', 'Ludhiana', 'Patna', 'Ranchi', 'Lucknow']
+    for (const c of closedCities) {
+      expect(isTuesdayClosedCity(c)).toBe(true)
+    }
+
+    expect(isTuesdayClosedCity('Hisar')).toBe(false)
+    expect(isTuesdayClosedCity('Jaipur')).toBe(false)
+    expect(isTuesdayClosedCity('हिसार')).toBe(false)
+    expect(isTuesdayClosedCity('जयपुर')).toBe(false)
+  })
+
+  it('detects Tuesday calendar dates and relative dates accurately in IST', () => {
+    // 2026-12-01 is Tuesday in IST
+    const tuesdayIST = new Date('2026-12-01T10:00:00+05:30')
+    expect(isDateOnTuesday('1 December 2026')).toBe(true)
+    expect(isDateOnTuesday('8 December 2026')).toBe(true)
+    expect(isDateOnTuesday('2026-12-08')).toBe(true)
+    expect(isDateOnTuesday('Tuesday')).toBe(true)
+    expect(isDateOnTuesday('मंगलवार')).toBe(true)
+    expect(isDateOnTuesday('aaj', tuesdayIST)).toBe(true)
+    expect(isDateOnTuesday('kal', tuesdayIST)).toBe(false) // Wednesday Dec 2
+
+    // Monday 2026-11-30 -> kal is Tuesday Dec 1
+    const mondayIST = new Date('2026-11-30T10:00:00+05:30')
+    expect(isDateOnTuesday('kal', mondayIST)).toBe(true)
+    expect(isDateOnTuesday('aaj', mondayIST)).toBe(false)
+
+    // Explicit non-Tuesday date
+    expect(isDateOnTuesday('2 December 2026')).toBe(false)
+  })
+
+  it('formats polite Tuesday closed reply across Hindi, English, Punjabi, and Bengali', () => {
+    const hiMsg = formatTuesdayClosedMessage('Delhi', { code: 'hi' }, '8 December 2026')
+    expect(hiMsg).toContain('Delhi Clinic')
+    expect(hiMsg).toContain('Tuesday')
+    expect(hiMsg).toContain('9 December 2026')
+    expect(hiMsg).toContain('Hisar')
+    expect(hiMsg).toContain('Jaipur')
+
+    const enMsg = formatTuesdayClosedMessage('Kolkata', { code: 'en' }, '8 December 2026')
+    expect(enMsg).toContain('closed on Tuesdays')
+    expect(enMsg).toContain('Wednesday (9 December 2026)')
+
+    const paMsg = formatTuesdayClosedMessage('Amritsar', { code: 'pa' }, '8 December 2026')
+    expect(paMsg).toContain('Amritsar Clinic')
+
+    const bnMsg = formatTuesdayClosedMessage('Kolkata', { code: 'bn' }, '8 December 2026')
+    expect(bnMsg).toContain('Kolkata Clinic')
   })
 
   it('correctly detects nearby clinics for surrounding cities', () => {

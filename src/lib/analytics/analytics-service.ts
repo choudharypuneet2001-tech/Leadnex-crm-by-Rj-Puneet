@@ -499,6 +499,7 @@ export function computeAnalytics(
 
     leadsMap.set(c.id, {
       id: c.id,
+      contact_id: c.id,
       created_at: firstMessageAt,
       first_message_at: firstMessageAt,
       name: effectiveName,
@@ -569,8 +570,10 @@ export function computeAnalytics(
         bookingStatus: b.status,
       });
 
-      leadsMap.set(b.id, {
-        id: b.id,
+      const leadKey = b.contact_id || b.id;
+      leadsMap.set(leadKey, {
+        id: leadKey,
+        contact_id: b.contact_id || null,
         created_at: b.created_at,
         first_message_at: b.created_at,
         name: b.patient_name,

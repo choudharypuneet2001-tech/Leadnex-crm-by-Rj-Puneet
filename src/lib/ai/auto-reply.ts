@@ -30,6 +30,9 @@ import {
   formatClinicCard,
   formatAllClinicsList,
   formatNoClinicCityMessage,
+  isTuesdayClosedCity,
+  isDateOnTuesday,
+  formatTuesdayClosedMessage,
 } from './clinics'
 import { getManagedDiseaseVideos } from './disease-video-links'
 
@@ -325,6 +328,8 @@ export async function dispatchInboundToAiReply(
     }
 
     let assignedQueryId: string | null = null
+    let tuesdayBlockedCity: string | null = null
+    let tuesdayBlockedDate: string | null = null
 
     // Fallback: If model generated a booking receipt in text but bookingConfirmed tag was missing or truncated
     let effectiveBooking = bookingConfirmed
@@ -360,6 +365,30 @@ export async function dispatchInboundToAiReply(
         preferred_time: pTime,
         health_concern: receiptConcern,
         consultation_type: receiptType && receiptType.toLowerCase().includes('clinic') ? 'clinic_visit' : 'video_consultation',
+      }
+    }
+
+    // Strict Tuesday Closure Enforcement before saving booking:
+    // Closed on Tuesdays: Kolkata, Amritsar, Delhi, Rewari, Ludhiana, Patna, Ranchi, Lucknow.
+    // Open all 7 days (including Tuesday): Hisar & Jaipur.
+    if (effectiveBooking) {
+      const bookingCityCandidate =
+        effectiveBooking.clinic_location?.trim() ||
+        effectiveBooking.city?.trim() ||
+        effectiveCity ||
+        ''
+      const normalizedBookingDate = normalizePreferredDate(effectiveBooking.preferred_date)
+      const isTuesdayBooking =
+        isDateOnTuesday(effectiveBooking.preferred_date) ||
+        isDateOnTuesday(normalizedBookingDate)
+
+      if (isTuesdayClosedCity(bookingCityCandidate) && isTuesdayBooking) {
+        console.log(
+          `[ai auto-reply] blocking Tuesday booking for closed clinic city: ${bookingCityCandidate} (${normalizedBookingDate || effectiveBooking.preferred_date})`,
+        )
+        tuesdayBlockedCity = bookingCityCandidate
+        tuesdayBlockedDate = normalizedBookingDate || effectiveBooking.preferred_date || userMsg
+        effectiveBooking = null
       }
     }
 
@@ -634,11 +663,11 @@ export async function dispatchInboundToAiReply(
       !replyText.includes('सफलतापूर्वक दर्ज')
     ) {
       const reportReplyHindi =
-        'आपने जो हमारे साथ अपनी रिपोर्ट / जानकारी साझा की है, उसके लिए आपका बहुत-बहुत धन्यवाद! 🙏\n' +
+        'आपने जो हमारे साथ अपनी Report / details साझा की है, उसके लिए बहुत-बहुत धन्यवाद! 🙏\n' +
         '---\n' +
-        'हमारी मेडिकल टीम और सीनियर डॉक्टर्स इसका गहराई से अध्ययन कर रहे हैं।\n' +
+        'हमारी Medical team और Senior Doctors इसे अच्छे से check कर रहे हैं।\n' +
         '---\n' +
-        'कृपया आप बताइए — इस रिपोर्ट को लेकर आप विशेष रूप से क्या जानना चाहते हैं या अभी आपको क्या मुख्य समस्या महसूस हो रही है? 🌸'
+        'कृपया बताइए — इस Report के बारे में आप खास क्या जानना चाहते हैं या अभी आपको क्या main problem आ रही है? 🌸'
 
       const reportReplyEnglish =
         'Thank you so much for sharing your report and health details with us! 🙏\n' +
@@ -722,15 +751,15 @@ export async function dispatchInboundToAiReply(
     if (finalCity && isClinicCity(finalCity)) {
       replyText = replyText.replace(
         /(?:इसके बाद\s*)?मैं आपकी ऑनलाइन वीडियो कंसल्टेशन की व्यवस्था कर दूंगी\.?/gi,
-        `क्या आप हमारे ${finalCity} क्लीनिक में विज़िट करना चाहेंगे या ऑनलाइन परामर्श लेना चाहेंगे?`,
+        `क्या आप हमारे ${finalCity} Clinic में आना चाहेंगे या Online Video Consultation लेना चाहेंगे?`,
       )
       replyText = replyText.replace(
         /उसके आधार पर,\s*मैं आपको ऑनलाइन वीडियो कंसल्टेशन की व्यवस्था कर दूंगी\.?/gi,
-        `ताकि हम आपको उचित क्लीनिक विज़िट अथवा ऑनलाइन परामर्श की सुविधा दे सकें।`,
+        `ताकि हम आपको Clinic Visit या Online Consultation का सही option दे सकें।`,
       )
       replyText = replyText.replace(
         /आपके द्वारा बताया गया शहर ([^\s।]+) है। आपको किस स्वास्थ्य समस्या के लिए सलाह लेनी है\? इसके बाद मैं आपकी ऑनलाइन वीडियो कंसल्टेशन की व्यवस्था कर दूंगी।?/gi,
-        `बहुत अच्छा! $1 में हमारा क्लीनिक उपलब्ध है। आपको किस स्वास्थ्य समस्या के लिए सलाह लेनी है? क्या आप क्लीनिक विज़िट करके हमारे सीनियर डॉक्टर से मिलना चाहेंगे या ऑनलाइन परामर्श लेना चाहेंगे?`,
+        `बहुत अच्छा! $1 में हमारा Clinic है। आपको किस health problem के बारे में बात करनी है? क्या आप Clinic आकर Senior Doctor से मिलना चाहेंगे या Online Video Consultation लेना चाहेंगे?`,
       )
     }
 
@@ -770,22 +799,22 @@ export async function dispatchInboundToAiReply(
       replyText.includes('Clinic')
 
     const emotionalFeesHindi = isClinicVisit
-      ? 'आपकी डिटेल्स हमारी 5 सीनियर डॉक्टर्स की विशेषज्ञ पैनल टीम के साथ शेयर कर दी गई हैं। 🙏\n' +
+      ? 'आपकी details हमारी 5 Senior Doctors की टीम के साथ share कर दी गई हैं। 🙏\n' +
         '---\n' +
-        'क्लिनिक विज़िट के लिए आपको अभी ऑनलाइन किसी भी तरह की कोई पेमेंट नहीं करनी है! जब आप क्लिनिक पहुंचेंगे, तब आपको अपनी कंसल्टेशन फीस क्लिनिक काउंटर पर ही जमा करानी होगी। ✨\n' +
+        'Clinic Visit के लिए आपको अभी online कोई भी payment नहीं करनी है! जब आप Clinic आएंगे, तब अपनी consultation fee सीधे Clinic counter पर ही देनी होगी। ✨\n' +
         '---\n' +
-        'क्लिनिक पर हमारे वरिष्ठ डॉक्टर्स आपका नाड़ी परीक्षण (Nadi Parikshan) करके समस्या को जड़ से समझने का कार्य करेंगे। साथ ही हमारी 5 डॉक्टर्स की टीम पहले ही आपकी केस हिस्ट्री का अध्ययन कर लेगी ताकि आपका कोई भी संदेह अधूरा न रहे।\n' +
+        'Clinic पर हमारे Senior Doctors आपकी Nadi Parikshan (नाड़ी जांच) करके problem को root cause से समझेंगे। साथ ही हमारी 5 Doctors की टीम पहले ही आपका case अच्छे से check कर लेगी ताकि आपका कोई doubt न रहे।\n' +
         '---\n' +
-        'हमारी सीनियर Gynocci टीम जल्द ही आपसे संपर्क करके आपके क्लिनिक अपॉइंटमेंट की पूरी तैयारी सुनिश्चित करेगी। 🙏'
-      : 'आपकी डिटेल्स हमारी 5 सीनियर डॉक्टर्स की विशेषज्ञ पैनल टीम के साथ शेयर कर दी गई हैं। 🙏\n' +
+        'हमारी Senior Gynocci टीम जल्द ही आपसे call पर बात करके आपके Clinic Visit की पूरी तैयारी confirm कर देगी। 🙏'
+      : 'आपकी details हमारी 5 Senior Doctors की टीम के साथ share कर दी गई हैं। 🙏\n' +
         '---\n' +
-        'हमारी डॉक्टर्स टीम आपकी बातचीत और रिपोर्ट्स का गहराई से अध्ययन कर रही है ताकि डॉक्टर से मिलते समय आपका कोई भी डाउट अधूरा न रहे और आप तसल्ली से पूरी बात समझ सकें।\n' +
+        'हमारी Doctors टीम आपकी chat और Reports को अच्छे से check कर रही है ताकि Doctor से मिलते समय आपका कोई भी doubt न रहे और आप आराम से पूरी बात समझ सकें।\n' +
         '---\n' +
-        'हमारी डॉक्टर के साथ कंसल्टेशन बिल्कुल फ्री (Free) है! ✨ हमारे यहाँ आप सिर्फ ₹499 में वन-टाइम रजिस्ट्रेशन करवाकर लाइफटाइम फ्री कंसल्टेशन ऑफर का पूरा फायदा उठा सकते हैं — यानी जब तक आपका इलाज हमारे साथ चलता रहेगा, डॉक्टर से आपके सभी परामर्श और फॉलो-अप्स बिल्कुल मुफ्त रहेंगे। 🌸\n' +
+        'हमारी Doctor Consultation बिल्कुल Free है! ✨ आप सिर्फ ₹499 में One-time Registration करवाकर Lifetime Free Consultation offer ले सकते हैं — यानी जब तक आपका treatment हमारे साथ चलेगा, Doctor से आपकी सभी consultations और follow-ups बिल्कुल Free रहेंगे। 🌸\n' +
         '---\n' +
-        'फीस से कहीं ज्यादा मायने आपकी सेहत रखती है — समस्या के आगे बढ़ने से पहले समय रहते इसे जड़ (root cause) से ठीक करना हमारी पहली प्राथमिकता है।\n' +
+        'फीस से ज्यादा ज़रूरी आपकी health है — problem के बढ़ने से पहले, time रहते इसे जड़ (root cause) से ठीक करना हमारी पहली priority है।\n' +
         '---\n' +
-        'रजिस्ट्रेशन के सुरक्षित भुगतान के लिए हमारी सीनियर Gynocci टीम जल्द ही आपसे संपर्क करके ऑफिशियल पेमेंट QR Code / Link और डॉक्टर से कंसल्टेशन की पूरी प्रक्रिया समझा देगी। 🙏'
+        'Registration के payment के लिए हमारी Senior Gynocci टीम जल्द ही आपसे contact करके official Payment QR Code / Link भेज देगी और पूरा process समझा देगी। 🙏'
 
     const emotionalFeesEnglish = isClinicVisit
       ? 'Your details have been shared with our Panel of 5 Senior Doctors. 🙏\n' +
@@ -847,13 +876,13 @@ export async function dispatchInboundToAiReply(
             'Your health matters far more to us than anything else — addressing and resolving the root cause in time is our highest priority.\n' +
             '---\n' +
             'Could you please share your city and health concern so our medical panel can guide you with the best next step? 🙏'
-          : 'हमारी डॉक्टर के साथ कंसल्टेशन बिल्कुल फ्री (Free) है! ✨\n' +
+          : 'हमारी Doctor Consultation बिल्कुल Free है! ✨\n' +
             '---\n' +
-            'हमारे यहाँ आप सिर्फ ₹499 में अपना वन-टाइम रजिस्ट्रेशन करवाकर लाइफटाइम फ्री कंसल्टेशन (Lifetime Free Consultation Offer) का पूरा फायदा उठा सकते हैं — यानी जब तक आपका इलाज हमारे साथ चलता रहेगा, डॉक्टर से आपकी सभी कंसल्टेशन और फॉलो-अप्स बिल्कुल मुफ्त रहेंगे। 🌸\n' +
+            'आप सिर्फ ₹499 में One-time Registration करवाकर Lifetime Free Consultation offer ले सकते हैं — यानी जब तक आपका treatment हमारे साथ चलेगा, Doctor से आपकी सभी consultations और follow-ups बिल्कुल Free रहेंगे। 🌸\n' +
             '---\n' +
-            'फीस से कहीं ज्यादा मायने आपकी सेहत रखती है — समस्या के आगे बढ़ने और बड़े संकट में बदलने से पहले, समय रहते इसे जड़ (root cause) से ठीक करना हमारी पहली प्राथमिकता है।\n' +
+            'फीस से ज्यादा ज़रूरी आपकी health है — problem के बढ़ने से पहले, time रहते इसे जड़ (root cause) से ठीक करना हमारी पहली priority है।\n' +
             '---\n' +
-            'कृपया हमें अपनी समस्या और शहर (City) के बारे में बताएं, ताकि हमारे सीनियर डॉक्टर्स की टीम आपकी पूरी मदद कर सके! 🙏'
+            'कृपया अपनी problem और शहर (City) के बारे में बताएं, ताकि हमारी Senior Doctors टीम आपकी पूरी मदद कर सके! 🙏'
       }
     }
 
@@ -878,11 +907,30 @@ export async function dispatchInboundToAiReply(
           'Our doctors deeply review your medical history, symptoms, and previous diagnostic reports together to provide root-cause Ayurvedic treatment.\n' +
           '---\n' +
           'Could you please share your city and what health concern you would like to consult our doctors about? 🙏'
-        : 'Gynocci में हमारे पास कई वर्षों (10+ वर्षों) का गहन क्लिनिकल अनुभव रखने वाले वरिष्ठ अनुभवी डॉक्टर्स (BAMS / आयुर्वेदाचार्य और महिला स्वास्थ्य विशेषज्ञ) की 5 सदस्यीय सीनियर मेडिकल पैनल टीम है। 🌸\n' +
+        : 'Gynocci में हमारे पास कई साल (10+ साल) के अनुभव वाले Senior Doctors (BAMS / आयुर्वेदाचार्य और Women\'s Health Specialists) की 5 Doctors की टीम है। 🌸\n' +
           '---\n' +
-          'हमारी डॉक्टर्स टीम प्राचीन आयुर्वेदिक चिकित्सा पद्धति (नाड़ी एवं जिह्वा परीक्षण) और आपकी पुरानी रिपोर्ट्स का गहराई से अध्ययन करके व्यक्तिगत परामर्श प्रदान करती है ताकि समस्या को जड़ से ठीक किया जा सके।\n' +
+          'हमारी Doctors टीम Nadi & Jeebha Parikshan और आपकी पुरानी Reports को अच्छे से check करके आपको Personalized Treatment देती है ताकि problem जड़ से ठीक हो सके।\n' +
           '---\n' +
-          'कृपया आप बताएं कि आपको क्या स्वास्थ्य समस्या महसूस हो रही है और आप किस शहर (City) से हैं? 🙏'
+          'कृपया आप बताएं आपको क्या health problem आ रही है और आप किस शहर (City) से हैं? 🙏'
+    }
+
+    // Programmatic Guard for Tuesday Clinic Closure (Kolkata, Amritsar, Delhi, Rewari, Ludhiana, Patna, Ranchi, Lucknow):
+    // Hisar and Jaipur remain open all 7 days!
+    const locationForTuesdayCheck = finalCity || tracedCity || ''
+    if (tuesdayBlockedCity) {
+      replyText = formatTuesdayClosedMessage(tuesdayBlockedCity, targetLanguage, tuesdayBlockedDate)
+    } else if (
+      locationForTuesdayCheck &&
+      isTuesdayClosedCity(locationForTuesdayCheck) &&
+      (
+        (isDateOnTuesday(userMsg) &&
+          /(?:book|appointment|visit|clinic|time|slot|बुक|आना|आऊँ|आएंगे|मिलना|अपॉइंटमेंट|कंसल्ट|visit|schedule)/i.test(userMsg)) ||
+        ((/मंगलवार|\btuesday\b|\bmangalvar\b/i.test(replyText)) &&
+          /(?:Booking ID|सफलतापूर्वक दर्ज|appointment.*(?:confirm|book)|कन्फर्म|बुक कर दी)/i.test(replyText) &&
+          !/(?:बंद रहता है|closed on tuesday|ਬੰਦ ਰਹਿੰਦਾ|বন্ধ থাকে|बंद असते)/i.test(replyText))
+      )
+    ) {
+      replyText = formatTuesdayClosedMessage(locationForTuesdayCheck, targetLanguage, userMsg)
     }
 
     if (
