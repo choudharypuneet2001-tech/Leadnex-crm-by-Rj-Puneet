@@ -76,6 +76,7 @@ export function ConversationList({
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(false);
+  const [totalCount, setTotalCount] = useState<number | null>(null);
   const [remoteSearchResults, setRemoteSearchResults] = useState<Conversation[]>([]);
   const [searchingRemote, setSearchingRemote] = useState(false);
   // Contact-based filters (issue #272). Tags use OR logic (a conversation
@@ -106,9 +107,12 @@ export function ConversationList({
 
       for (let from = 0; from < targetTotal; from += CONVERSATIONS_PAGE_SIZE) {
         const to = Math.min(from + CONVERSATIONS_PAGE_SIZE, targetTotal) - 1;
-        const { data, error } = await supabase
+        const { data, count, error } = await supabase
           .from("conversations")
-          .select(CONVERSATION_SELECT)
+          .select(
+            CONVERSATION_SELECT,
+            from === 0 ? { count: "exact" } : undefined,
+          )
           .order("last_message_at", { ascending: false, nullsFirst: false })
           .range(from, to);
 
@@ -123,6 +127,10 @@ export function ConversationList({
           });
           setLoading(false);
           return;
+        }
+
+        if (from === 0 && typeof count === "number") {
+          setTotalCount(count);
         }
 
         const batch = normalizeConversations(data ?? []);
@@ -569,28 +577,34 @@ export function ConversationList({
                 t={t}
               />
             ))}
-            {hasMore && !search.trim() && (
-              <div className="border-t border-border p-3">
-                <button
-                  type="button"
-                  onClick={handleLoadMore}
-                  disabled={loadingMore}
-                  className="flex w-full items-center justify-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-60"
-                >
-                  {loadingMore ? (
-                    <>
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      Loading older chats...
-                    </>
-                  ) : (
-                    `Load Older Chats (${conversations.length}+ loaded)`
-                  )}
-                </button>
-              </div>
-            )}
           </div>
         )}
       </ScrollArea>
+
+      {hasMore && !search.trim() && !loading && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border bg-card px-3 py-2">
+          <span className="text-[11px] text-muted-foreground">
+            {totalCount !== null
+              ? `${conversations.length.toLocaleString()} / ${totalCount.toLocaleString()}`
+              : `${conversations.length}+ loaded`}
+          </span>
+          <button
+            type="button"
+            onClick={handleLoadMore}
+            disabled={loadingMore}
+            className="inline-flex items-center gap-1.5 rounded-md bg-primary/10 px-2.5 py-1 text-xs font-medium text-primary transition-colors hover:bg-primary/20 disabled:opacity-60"
+          >
+            {loadingMore ? (
+              <>
+                <Loader2 className="h-3 w-3 animate-spin" />
+                Loading...
+              </>
+            ) : (
+              "Load Older Chats (+500)"
+            )}
+          </button>
+        </div>
+      )}
     </div>
   );
 }
