@@ -6,7 +6,7 @@ import {
   cleanPatientQueryNotes,
   getCombinedBookingNotesForWebsite,
   formatPreferredScheduleInEnglish,
-} from './page';
+} from '@/lib/bookings/booking-helpers';
 import type { Booking } from '@/types';
 
 function createMockBooking(overrides: Partial<Booking> = {}): Booking {
