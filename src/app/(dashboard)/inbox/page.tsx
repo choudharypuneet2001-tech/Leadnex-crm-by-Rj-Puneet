@@ -42,11 +42,16 @@ function InboxPageInner() {
    * thread opens automatically instead of showing the empty center panel.
    */
   const deepLinkConvId = searchParams.get("c") || searchParams.get("conversationId");
-  const deepLinkContactId = searchParams.get("contactId");
+  const deepLinkContactId =
+    searchParams.get("contactId") || searchParams.get("contact");
 
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeConversation, setActiveConversation] =
     useState<Conversation | null>(null);
+  const activeConvIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    activeConvIdRef.current = activeConversation?.id ?? null;
+  }, [activeConversation?.id]);
   const [activeContact, setActiveContact] = useState<Contact | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [whatsappConnected, setWhatsappConnected] = useState<boolean | null>(
@@ -245,14 +250,14 @@ function InboxPageInner() {
             prev.map((c) =>
               c.id === newMsg.conversation_id
                 ? {
-                    ...c,
-                    last_message_text: newMsg.content_text ?? "",
-                    last_message_at: newMsg.created_at,
-                    unread_count:
-                      activeConversation?.id === newMsg.conversation_id
-                        ? 0
-                        : c.unread_count + 1,
-                  }
+                  ...c,
+                  last_message_text: newMsg.content_text ?? "",
+                  last_message_at: newMsg.created_at,
+                  unread_count:
+                    activeConversation?.id === newMsg.conversation_id
+                      ? 0
+                      : c.unread_count + 1,
+                }
                 : c,
             ),
           );
@@ -312,10 +317,10 @@ function InboxPageInner() {
             prev.map((c) =>
               c.id === conv.id
                 ? {
-                    ...c,
-                    ...conv,
-                    unread_count: isActive ? 0 : conv.unread_count,
-                  }
+                  ...c,
+                  ...conv,
+                  unread_count: isActive ? 0 : conv.unread_count,
+                }
                 : c,
             ),
           );
@@ -403,26 +408,35 @@ function InboxPageInner() {
 
   const handleConversationsLoaded = useCallback(
     (loaded: Conversation[]) => {
-      setConversations(loaded);
+      setConversations((prev) => {
+        const loadedIds = new Set(loaded.map((c) => c.id));
+        const activeExtra = prev.filter(
+          (c) => !loadedIds.has(c.id) && c.id === activeConvIdRef.current,
+        );
+        return activeExtra.length > 0 ? [...loaded, ...activeExtra] : loaded;
+      });
+
+      const deepLinkKey = deepLinkConvId || deepLinkContactId;
       // Resolve a pending deep-link here rather than in an effect — this
       // is an event handler, so the setState calls below are allowed by
       // react-hooks/set-state-in-effect. Runs once per ?c=<id> URL value
       // via the ref, so realtime refreshes of the list can't snap the
       // user back to the deep-linked thread after they've navigated.
       if (
-        (deepLinkConvId || deepLinkContactId) &&
-        autoSelectedForDeepLinkRef.current !== (deepLinkConvId || deepLinkContactId) &&
-        loaded.length > 0
+        deepLinkKey &&
+        autoSelectedForDeepLinkRef.current !== deepLinkKey
       ) {
-        autoSelectedForDeepLinkRef.current = deepLinkConvId || deepLinkContactId;
+        autoSelectedForDeepLinkRef.current = deepLinkKey;
         if (deepLinkConvId && activeConversation?.id === deepLinkConvId) return;
+
         const match = deepLinkConvId
           ? loaded.find((c) => c.id === deepLinkConvId)
           : loaded.find(
-              (c) =>
-                c.contact_id === deepLinkContactId ||
-                c.contact?.id === deepLinkContactId,
-            );
+            (c) =>
+              c.contact_id === deepLinkContactId ||
+              c.contact?.id === deepLinkContactId,
+          );
+
         if (match) {
           setActiveConversation(match);
           setActiveContact(match.contact ?? null);
@@ -434,7 +448,60 @@ function InboxPageInner() {
               ),
             );
           }
+          return;
         }
+
+        // Deep-linked conversation is older than the initial paginated batch
+        // (e.g. 8+ days old beyond row #500). Fetch it directly from Supabase.
+        (async () => {
+          try {
+            const supabase = createClient();
+            const query = deepLinkConvId
+              ? supabase
+                .from("conversations")
+                .select(CONVERSATION_SELECT)
+                .eq("id", deepLinkConvId)
+                .maybeSingle()
+              : supabase
+                .from("conversations")
+                .select(CONVERSATION_SELECT)
+                .eq("contact_id", deepLinkContactId!)
+                .order("last_message_at", { ascending: false, nullsFirst: false })
+                .limit(1)
+                .maybeSingle();
+
+            const { data, error } = await query;
+            if (error || !data) {
+              if (error) {
+                console.error("Failed to fetch deep-linked conversation:", error);
+              }
+              return;
+            }
+            // Don't hijack if user clicked another conversation while loading
+            if (autoSelectedForDeepLinkRef.current !== deepLinkKey) return;
+
+            const fetched = normalizeConversation(data);
+            setConversations((prev) =>
+              prev.some((c) => c.id === fetched.id)
+                ? prev.map((c) =>
+                  c.id === fetched.id
+                    ? {
+                      ...c,
+                      ...fetched,
+                      unread_count: 0,
+                      contact: fetched.contact ?? c.contact,
+                    }
+                    : c,
+                )
+                : [fetched, ...prev],
+            );
+            setActiveConversation(fetched);
+            setActiveContact(fetched.contact ?? null);
+            setMessages([]);
+          } catch (err) {
+            console.error("Error resolving deep-linked conversation:", err);
+          }
+        })();
       }
     },
     [deepLinkConvId, deepLinkContactId, activeConversation?.id]
@@ -450,22 +517,18 @@ function InboxPageInner() {
       setActiveConversation(conv);
       setActiveContact(conv.contact ?? null);
       setMessages([]);
-      // Optimistically clear the unread badge for this conv. The
-      // server-side reset is fired by the unread-reset effect inside
-      // MessageThread (which reads activeConversation.unread_count, not
-      // the list copy — so we deliberately leave that intact below to
-      // keep the effect firing), and the realtime UPDATE that comes
-      // back will sync to 0 again as a no-op. Zeroing the list copy
-      // here means the user sees the badge disappear the instant they
-      // click instead of waiting for the round-trip — and it persists
-      // even if the realtime UPDATE is dropped.
-      setConversations((prev) =>
-        prev.map((c) =>
+      // Optimistically clear the unread badge AND ensure older server-searched
+      // conversations are added into `conversations` state so realtime sync works.
+      setConversations((prev) => {
+        const exists = prev.some((c) => c.id === conv.id);
+        const cleared = conv.unread_count > 0 ? { ...conv, unread_count: 0 } : conv;
+        if (!exists) return [cleared, ...prev];
+        return prev.map((c) =>
           c.id === conv.id && c.unread_count > 0
             ? { ...c, unread_count: 0 }
             : c,
-        ),
-      );
+        );
+      });
       // Record the selection on the deep-link ref BEFORE we change the
       // URL. The router.replace below flips `deepLinkConvId`, which can
       // in turn cause ConversationList to refetch and eventually call

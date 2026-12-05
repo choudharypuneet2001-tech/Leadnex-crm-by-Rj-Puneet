@@ -42,6 +42,46 @@ export function normalizeConversations(
   return rows.map(normalizeConversation);
 }
 
+/**
+ * Merge conversation arrays without duplicates by `id`, preferring later entries
+ * (fresher DB payloads) while retaining existing `contact` metadata if a
+ * partial payload omitted it.
+ */
+export function mergeConversationsById(
+  base: Conversation[],
+  incoming: Conversation[],
+): Conversation[] {
+  const byId = new Map<string, Conversation>();
+  for (const conv of base) {
+    byId.set(conv.id, conv);
+  }
+  for (const conv of incoming) {
+    const existing = byId.get(conv.id);
+    byId.set(
+      conv.id,
+      existing
+        ? { ...existing, ...conv, contact: conv.contact ?? existing.contact }
+        : conv,
+    );
+  }
+  return Array.from(byId.values());
+}
+
+/** Sort active threads newest-first, keeping null `last_message_at` last. */
+export function sortConversationsByLastMessage(
+  items: Conversation[],
+): Conversation[] {
+  return [...items].sort((a, b) => {
+    if (!a.last_message_at && !b.last_message_at) return 0;
+    if (!a.last_message_at) return 1;
+    if (!b.last_message_at) return -1;
+    return (
+      new Date(b.last_message_at).getTime() -
+      new Date(a.last_message_at).getTime()
+    );
+  });
+}
+
 export interface ContactFilters {
   /** Tag ids; a conversation matches if its contact has ANY of them (OR). */
   tagIds: string[];

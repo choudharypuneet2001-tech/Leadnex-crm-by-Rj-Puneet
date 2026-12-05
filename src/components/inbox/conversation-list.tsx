@@ -5,11 +5,13 @@ import { createClient } from "@/lib/supabase/client";
 import {
   CONVERSATION_SELECT,
   matchesContactFilters,
+  mergeConversationsById,
   normalizeConversations,
+  sortConversationsByLastMessage,
 } from "@/lib/inbox/conversations";
 import { cn } from "@/lib/utils";
 import type { Conversation, ConversationStatus, Tag } from "@/types";
-import { Search, ChevronDown, X } from "lucide-react";
+import { Search, ChevronDown, X, Loader2 } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 import { useTranslations } from "next-intl";
 import { Input } from "@/components/ui/input";
@@ -47,6 +49,11 @@ const NON_OPEN_STATUS_DOT: Partial<Record<ConversationStatus, string>> = {
 
 type InboxFilter = ConversationStatus | "all" | "unread";
 
+// PostgREST / Supabase caps single unpaginated queries at 1,000 rows by default.
+// Paginating in 500-row batches keeps initial Inbox load fast while allowing
+// agents to load arbitrarily old conversations (8+ days, months, etc.).
+const CONVERSATIONS_PAGE_SIZE = 500;
+
 export function ConversationList({
   activeConversationId,
   onSelect,
@@ -67,6 +74,10 @@ export function ConversationList({
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<InboxFilter>("all");
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [remoteSearchResults, setRemoteSearchResults] = useState<Conversation[]>([]);
+  const [searchingRemote, setSearchingRemote] = useState(false);
   // Contact-based filters (issue #272). Tags use OR logic (a conversation
   // matches if its contact carries any selected tag), consistent with
   // Broadcast audience filtering. Company is an exact match on the field.
@@ -74,21 +85,14 @@ export function ConversationList({
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
   const [selectedCompany, setSelectedCompany] = useState<string | null>(null);
 
-  // Keep the latest callback in a ref so the fetch effect below can
-  // have a stable, empty-dep identity. Previously the fetch useCallback
-  // depended on `onConversationsLoaded`, which depends on the parent's
-  // `deepLinkConvId` — so every URL change (including one the parent
-  // triggered via router.replace after a click) caused a fresh
-  // conversations fetch. That extra refetch was the trigger for the
-  // deep-link auto-select running a second time and wiping the active
-  // thread's messages.
-  // Mutation lives in an effect (not render) per React 19's refs rule;
-  // the fetch runs once on mount so it's fine to read the slightly
-  // older value — the very next render updates the ref for any
-  // subsequent async completion.
+  // Keep the latest callback and loaded count in refs so the fetch effect
+  // keeps stable deps while still preserving any older pages on resync.
   const onConversationsLoadedRef = useRef(onConversationsLoaded);
+  const conversationsRef = useRef(conversations);
+  const loadedRangeEndRef = useRef(CONVERSATIONS_PAGE_SIZE);
   useEffect(() => {
     onConversationsLoadedRef.current = onConversationsLoaded;
+    conversationsRef.current = conversations;
   });
 
   useEffect(() => {
@@ -96,26 +100,42 @@ export function ConversationList({
     let cancelled = false;
 
     (async () => {
-      const { data, error } = await supabase
-        .from("conversations")
-        .select(CONVERSATION_SELECT)
-        .order("last_message_at", { ascending: false, nullsFirst: false });
+      const targetTotal = Math.max(CONVERSATIONS_PAGE_SIZE, loadedRangeEndRef.current);
+      const collected: Conversation[] = [];
+      let reachedEnd = false;
 
-      if (cancelled) return;
+      for (let from = 0; from < targetTotal; from += CONVERSATIONS_PAGE_SIZE) {
+        const to = Math.min(from + CONVERSATIONS_PAGE_SIZE, targetTotal) - 1;
+        const { data, error } = await supabase
+          .from("conversations")
+          .select(CONVERSATION_SELECT)
+          .order("last_message_at", { ascending: false, nullsFirst: false })
+          .range(from, to);
 
-      if (error) {
-        // Supabase errors have non-enumerable properties — log fields explicitly
-        console.error("Failed to fetch conversations:", {
-          message: error.message,
-          details: error.details,
-          hint: error.hint,
-          code: error.code,
-        });
-        setLoading(false);
-        return;
+        if (cancelled) return;
+
+        if (error) {
+          console.error("Failed to fetch conversations:", {
+            message: error.message,
+            details: error.details,
+            hint: error.hint,
+            code: error.code,
+          });
+          setLoading(false);
+          return;
+        }
+
+        const batch = normalizeConversations(data ?? []);
+        collected.push(...batch);
+
+        if (batch.length < to - from + 1) {
+          reachedEnd = true;
+          break;
+        }
       }
 
-      onConversationsLoadedRef.current(normalizeConversations(data ?? []));
+      onConversationsLoadedRef.current(mergeConversationsById([], collected));
+      setHasMore(!reachedEnd && collected.length >= targetTotal);
       setLoading(false);
     })();
 
@@ -126,6 +146,123 @@ export function ConversationList({
     // the realtime channel reconnects or the tab regains focus — catches
     // up on any events sent while the WS was disconnected or throttled.
   }, [resyncToken]);
+
+  const handleLoadMore = useCallback(async () => {
+    if (loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const supabase = createClient();
+      const from = loadedRangeEndRef.current;
+      const to = from + CONVERSATIONS_PAGE_SIZE - 1;
+      const { data, error } = await supabase
+        .from("conversations")
+        .select(CONVERSATION_SELECT)
+        .order("last_message_at", { ascending: false, nullsFirst: false })
+        .range(from, to);
+
+      if (error) {
+        console.error("Failed to load older conversations:", error);
+        return;
+      }
+
+      const batch = normalizeConversations(data ?? []);
+      loadedRangeEndRef.current = from + batch.length;
+      setHasMore(batch.length === CONVERSATIONS_PAGE_SIZE);
+      if (batch.length > 0) {
+        onConversationsLoadedRef.current(
+          mergeConversationsById(conversationsRef.current, batch),
+        );
+      }
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [loadingMore]);
+
+  // Server-side search across ALL historical conversations so 8+ day old
+  // leads always appear immediately when searched by name, phone, or message.
+  useEffect(() => {
+    const trimmed = search.trim();
+    if (trimmed.length < 2) {
+      setRemoteSearchResults([]);
+      setSearchingRemote(false);
+      return;
+    }
+
+    let cancelled = false;
+    setSearchingRemote(true);
+
+    const timer = setTimeout(async () => {
+      try {
+        const supabase = createClient();
+        const escaped = trimmed.replace(/[%_,()]/g, " ").trim();
+        const digits = trimmed.replace(/\D/g, "");
+        if (!escaped && digits.length < 4) {
+          if (!cancelled) {
+            setRemoteSearchResults([]);
+            setSearchingRemote(false);
+          }
+          return;
+        }
+
+        const contactFilters: string[] = [];
+        if (escaped) {
+          contactFilters.push(`name.ilike.%${escaped}%`, `phone.ilike.%${escaped}%`);
+        }
+        if (digits.length >= 4 && digits !== escaped) {
+          contactFilters.push(`phone.ilike.%${digits}%`);
+        }
+
+        const [{ data: matchedContacts }, { data: msgMatches }] = await Promise.all([
+          contactFilters.length > 0
+            ? supabase
+                .from("contacts")
+                .select("id")
+                .or(contactFilters.join(","))
+                .limit(50)
+            : Promise.resolve({ data: [] as { id: string }[] }),
+          escaped
+            ? supabase
+                .from("conversations")
+                .select(CONVERSATION_SELECT)
+                .ilike("last_message_text", `%${escaped}%`)
+                .order("last_message_at", { ascending: false, nullsFirst: false })
+                .limit(30)
+            : Promise.resolve({ data: [] }),
+        ]);
+
+        if (cancelled) return;
+
+        const contactIds = (matchedContacts ?? []).map((c) => c.id);
+        let byContactRows: unknown[] = [];
+        if (contactIds.length > 0) {
+          const { data: convsByContact } = await supabase
+            .from("conversations")
+            .select(CONVERSATION_SELECT)
+            .in("contact_id", contactIds)
+            .order("last_message_at", { ascending: false, nullsFirst: false })
+            .limit(50);
+          byContactRows = convsByContact ?? [];
+        }
+
+        if (cancelled) return;
+
+        const combined = mergeConversationsById(
+          normalizeConversations((msgMatches ?? []) as never[]),
+          normalizeConversations(byContactRows as never[]),
+        );
+        setRemoteSearchResults(combined);
+      } catch (err) {
+        console.error("Failed to search older conversations:", err);
+      } finally {
+        if (!cancelled) setSearchingRemote(false);
+      }
+    }, 250);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [search]);
 
   // Tag definitions for the filter picker — loaded once so labels/colours
   // stay stable regardless of which conversations happen to be loaded.
@@ -160,7 +297,11 @@ export function ConversationList({
   }, [tags]);
 
   const filtered = useMemo(() => {
-    let result = conversations;
+    const trimmedSearch = search.trim();
+    let result =
+      trimmedSearch.length >= 2 && remoteSearchResults.length > 0
+        ? mergeConversationsById(conversations, remoteSearchResults)
+        : conversations;
 
     if (filter === "unread") {
       result = result.filter((c) => c.unread_count > 0);
@@ -178,25 +319,27 @@ export function ConversationList({
       );
     }
 
-    if (search.trim()) {
-      const q = search.toLowerCase();
+    if (trimmedSearch) {
+      const q = trimmedSearch.toLowerCase();
+      const qDigits = trimmedSearch.replace(/\D/g, "");
       result = result.filter((c) => {
         const name = c.contact?.name?.toLowerCase() ?? "";
         const phone = c.contact?.phone?.toLowerCase() ?? "";
+        const phoneDigits = qDigits.length >= 4 ? phone.replace(/\D/g, "") : "";
         const lastMsg = c.last_message_text?.toLowerCase() ?? "";
-        return name.includes(q) || phone.includes(q) || lastMsg.includes(q);
+        return (
+          name.includes(q) ||
+          phone.includes(q) ||
+          (qDigits.length >= 4 && phoneDigits.includes(qDigits)) ||
+          lastMsg.includes(q)
+        );
       });
     }
 
     // Keep active threads ordered newest-first; empty ghost threads
     // (null last_message_at, e.g. reaction-only conversations) stay at the bottom.
-    return [...result].sort((a, b) => {
-      if (!a.last_message_at && !b.last_message_at) return 0;
-      if (!a.last_message_at) return 1;
-      if (!b.last_message_at) return -1;
-      return new Date(b.last_message_at).getTime() - new Date(a.last_message_at).getTime();
-    });
-  }, [conversations, filter, search, selectedTagIds, selectedCompany]);
+    return sortConversationsByLastMessage(result);
+  }, [conversations, remoteSearchResults, filter, search, selectedTagIds, selectedCompany]);
 
   const toggleTag = useCallback((id: string) => {
     setSelectedTagIds((prev) =>
@@ -411,7 +554,9 @@ export function ConversationList({
           </div>
         ) : filtered.length === 0 ? (
           <div className="px-4 py-12 text-center">
-            <p className="text-sm text-muted-foreground">{t("noConversations")}</p>
+            <p className="text-sm text-muted-foreground">
+              {searchingRemote ? "Searching older chats..." : t("noConversations")}
+            </p>
           </div>
         ) : (
           <div className="flex flex-col">
@@ -424,6 +569,25 @@ export function ConversationList({
                 t={t}
               />
             ))}
+            {hasMore && !search.trim() && (
+              <div className="border-t border-border p-3">
+                <button
+                  type="button"
+                  onClick={handleLoadMore}
+                  disabled={loadingMore}
+                  className="flex w-full items-center justify-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-60"
+                >
+                  {loadingMore ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Loading older chats...
+                    </>
+                  ) : (
+                    `Load Older Chats (${conversations.length}+ loaded)`
+                  )}
+                </button>
+              </div>
+            )}
           </div>
         )}
       </ScrollArea>

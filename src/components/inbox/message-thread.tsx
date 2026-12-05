@@ -378,19 +378,34 @@ export function MessageThread({
 
     (async () => {
       setLoading(true);
+      const BATCH_SIZE = 1000;
+      const allMessages: Message[] = [];
+      let fetchError: unknown = null;
 
-      const { data, error } = await supabase
-        .from("messages")
-        .select("*")
-        .eq("conversation_id", conversationId)
-        .order("created_at", { ascending: true });
+      for (let from = 0; ; from += BATCH_SIZE) {
+        const { data, error } = await supabase
+          .from("messages")
+          .select("*")
+          .eq("conversation_id", conversationId)
+          .order("created_at", { ascending: true })
+          .range(from, from + BATCH_SIZE - 1);
 
-      if (cancelled) return;
+        if (cancelled) return;
 
-      if (error) {
-        console.error("Failed to fetch messages:", error);
+        if (error) {
+          fetchError = error;
+          break;
+        }
+
+        const batch = (data as Message[]) ?? [];
+        allMessages.push(...batch);
+        if (batch.length < BATCH_SIZE) break;
+      }
+
+      if (fetchError) {
+        console.error("Failed to fetch messages:", fetchError);
       } else {
-        onMessagesLoadedRef.current(data ?? []);
+        onMessagesLoadedRef.current(allMessages);
       }
 
       if (!cancelled) setLoading(false);

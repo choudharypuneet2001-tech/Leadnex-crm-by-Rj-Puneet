@@ -1,7 +1,9 @@
 import { describe, it, expect } from "vitest";
 import {
   matchesContactFilters,
+  mergeConversationsById,
   normalizeConversation,
+  sortConversationsByLastMessage,
 } from "./conversations";
 import type { Conversation } from "@/types";
 
@@ -141,5 +143,42 @@ describe("normalizeConversation", () => {
     };
     // A contactless row passes through untouched (consumers use `?.`).
     expect(normalizeConversation(raw).contact).toBeNull();
+  });
+});
+
+describe("mergeConversationsById", () => {
+  it("deduplicates by id and preserves contact metadata when omitted in incoming row", () => {
+    const base = [makeConversation({ name: "Priya" })];
+    const incoming = [
+      { ...makeConversation(null), last_message_text: "Updated" },
+      { ...makeConversation({ name: "Meena" }), id: "c2", contact_id: "ct2" },
+    ];
+    const merged = mergeConversationsById(base, incoming);
+    expect(merged).toHaveLength(2);
+    expect(merged[0].last_message_text).toBe("Updated");
+    expect(merged[0].contact?.name).toBe("Priya");
+    expect(merged[1].id).toBe("c2");
+  });
+});
+
+describe("sortConversationsByLastMessage", () => {
+  it("orders newest first and puts threads without last_message_at at the bottom", () => {
+    const older = {
+      ...makeConversation({ name: "Older" }),
+      id: "c-old",
+      last_message_at: "2026-11-20T10:00:00Z",
+    };
+    const newer = {
+      ...makeConversation({ name: "Newer" }),
+      id: "c-new",
+      last_message_at: "2026-12-01T10:00:00Z",
+    };
+    const empty = {
+      ...makeConversation({ name: "Empty" }),
+      id: "c-empty",
+      last_message_at: undefined,
+    };
+    const sorted = sortConversationsByLastMessage([empty, older, newer]);
+    expect(sorted.map((c) => c.id)).toEqual(["c-new", "c-old", "c-empty"]);
   });
 });
