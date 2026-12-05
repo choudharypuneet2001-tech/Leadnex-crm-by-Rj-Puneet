@@ -91,9 +91,14 @@ export function ConversationList({
   const onConversationsLoadedRef = useRef(onConversationsLoaded);
   const conversationsRef = useRef(conversations);
   const loadedRangeEndRef = useRef(CONVERSATIONS_PAGE_SIZE);
+  const loadingMoreRef = useRef(false);
+  const hasMoreRef = useRef(false);
+  const scrollWrapperRef = useRef<HTMLDivElement | null>(null);
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     onConversationsLoadedRef.current = onConversationsLoaded;
     conversationsRef.current = conversations;
+    hasMoreRef.current = hasMore;
   });
 
   useEffect(() => {
@@ -143,7 +148,9 @@ export function ConversationList({
       }
 
       onConversationsLoadedRef.current(mergeConversationsById([], collected));
-      setHasMore(!reachedEnd && collected.length >= targetTotal);
+      const moreAvailable = !reachedEnd && collected.length >= targetTotal;
+      hasMoreRef.current = moreAvailable;
+      setHasMore(moreAvailable);
       setLoading(false);
     })();
 
@@ -156,7 +163,8 @@ export function ConversationList({
   }, [resyncToken]);
 
   const handleLoadMore = useCallback(async () => {
-    if (loadingMore) return;
+    if (loadingMoreRef.current || !hasMoreRef.current) return;
+    loadingMoreRef.current = true;
     setLoadingMore(true);
     try {
       const supabase = createClient();
@@ -175,16 +183,19 @@ export function ConversationList({
 
       const batch = normalizeConversations(data ?? []);
       loadedRangeEndRef.current = from + batch.length;
-      setHasMore(batch.length === CONVERSATIONS_PAGE_SIZE);
+      const moreAvailable = batch.length === CONVERSATIONS_PAGE_SIZE;
+      hasMoreRef.current = moreAvailable;
+      setHasMore(moreAvailable);
       if (batch.length > 0) {
         onConversationsLoadedRef.current(
           mergeConversationsById(conversationsRef.current, batch),
         );
       }
     } finally {
+      loadingMoreRef.current = false;
       setLoadingMore(false);
     }
-  }, [loadingMore]);
+  }, []);
 
   // Server-side search across ALL historical conversations so 8+ day old
   // leads always appear immediately when searched by name, phone, or message.
@@ -349,6 +360,46 @@ export function ConversationList({
     return sortConversationsByLastMessage(result);
   }, [conversations, remoteSearchResults, filter, search, selectedTagIds, selectedCompany]);
 
+  // Auto-load older conversations as the agent scrolls toward the bottom.
+  useEffect(() => {
+    if (loading || !hasMore || search.trim()) return;
+    const wrapper = scrollWrapperRef.current;
+    if (!wrapper) return;
+    const viewport = wrapper.querySelector(
+      '[data-slot="scroll-area-viewport"]',
+    ) as HTMLElement | null;
+    const sentinel = loadMoreSentinelRef.current;
+
+    const maybeLoadMore = () => {
+      if (!viewport || loadingMoreRef.current || !hasMoreRef.current) return;
+      const remaining =
+        viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+      if (remaining < 300) {
+        void handleLoadMore();
+      }
+    };
+
+    viewport?.addEventListener("scroll", maybeLoadMore, { passive: true });
+
+    let observer: IntersectionObserver | null = null;
+    if (sentinel && typeof IntersectionObserver !== "undefined") {
+      observer = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((e) => e.isIntersecting)) {
+            void handleLoadMore();
+          }
+        },
+        { root: viewport ?? null, rootMargin: "300px" },
+      );
+      observer.observe(sentinel);
+    }
+
+    return () => {
+      viewport?.removeEventListener("scroll", maybeLoadMore);
+      observer?.disconnect();
+    };
+  }, [loading, hasMore, search, filtered.length, handleLoadMore]);
+
   const toggleTag = useCallback((id: string) => {
     setSelectedTagIds((prev) =>
       prev.includes(id) ? prev.filter((t) => t !== id) : [...prev, id]
@@ -509,6 +560,24 @@ export function ConversationList({
               </DropdownMenuContent>
             </DropdownMenu>
           )}
+          {totalCount !== null && (
+            <div className="ml-auto flex items-center gap-1.5 text-[11px] text-muted-foreground">
+              <span>
+                {conversations.length.toLocaleString()}/{totalCount.toLocaleString()}
+              </span>
+              {hasMore && !search.trim() && (
+                <button
+                  type="button"
+                  onClick={() => void handleLoadMore()}
+                  disabled={loadingMore}
+                  className="rounded bg-primary/10 px-1.5 py-0.5 font-medium text-primary hover:bg-primary/20 disabled:opacity-60"
+                  title="Load older conversations"
+                >
+                  {loadingMore ? "..." : "+Older"}
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {hasContactFilters && (
@@ -555,31 +624,48 @@ export function ConversationList({
           every conversation instead of shrinking to the remaining
           space — the list then overflows and gets clipped by the
           parent's overflow-hidden with no scrollbar (issue #229). */}
-      <ScrollArea className="min-h-0 flex-1">
-        {loading ? (
-          <div className="flex items-center justify-center py-12">
-            <div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-          </div>
-        ) : filtered.length === 0 ? (
-          <div className="px-4 py-12 text-center">
-            <p className="text-sm text-muted-foreground">
-              {searchingRemote ? "Searching older chats..." : t("noConversations")}
-            </p>
-          </div>
-        ) : (
-          <div className="flex flex-col">
-            {filtered.map((conv) => (
-              <ConversationItem
-                key={conv.id}
-                conversation={conv}
-                isActive={conv.id === activeConversationId}
-                onSelect={handleSelect}
-                t={t}
-              />
-            ))}
-          </div>
-        )}
-      </ScrollArea>
+      <div ref={scrollWrapperRef} className="flex min-h-0 flex-1 flex-col">
+        <ScrollArea className="min-h-0 flex-1">
+          {loading ? (
+            <div className="flex items-center justify-center py-12">
+              <div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+            </div>
+          ) : filtered.length === 0 ? (
+            <div className="px-4 py-12 text-center">
+              <p className="text-sm text-muted-foreground">
+                {searchingRemote ? "Searching older chats..." : t("noConversations")}
+              </p>
+            </div>
+          ) : (
+            <div className="flex flex-col">
+              {filtered.map((conv) => (
+                <ConversationItem
+                  key={conv.id}
+                  conversation={conv}
+                  isActive={conv.id === activeConversationId}
+                  onSelect={handleSelect}
+                  t={t}
+                />
+              ))}
+              {hasMore && !search.trim() && (
+                <div
+                  ref={loadMoreSentinelRef}
+                  className="flex items-center justify-center py-3 text-xs text-muted-foreground"
+                >
+                  {loadingMore ? (
+                    <span className="inline-flex items-center gap-1.5">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Loading older chats...
+                    </span>
+                  ) : (
+                    <span>Scroll for older chats...</span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </ScrollArea>
+      </div>
 
       {hasMore && !search.trim() && !loading && (
         <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border bg-card px-3 py-2">
