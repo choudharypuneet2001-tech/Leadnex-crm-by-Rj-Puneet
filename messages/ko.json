@@ -43,7 +43,8 @@
     "menuSettings": "설정",
     "menuSignOut": "로그아웃",
     "bookings": "예약",
-    "analytics": "분석 및 광고"
+    "analytics": "분석 및 광고",
+    "reports": "MIS 및 리포트"
   },
   "Header": {
     "dashboard": "대시보드",
@@ -62,7 +63,8 @@
     "menuSettings": "설정",
     "menuSignOut": "로그아웃",
     "bookings": "예약",
-    "analytics": "분석 및 광고"
+    "analytics": "분석 및 광고",
+    "reports": "MIS 및 리포트"
   },
   "ModeToggle": {
     "switchMode": "{mode} 모드로 전환"

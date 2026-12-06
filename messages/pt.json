@@ -43,7 +43,8 @@
     "menuSettings": "Configurações",
     "menuSignOut": "Sair",
     "bookings": "Agendamentos",
-    "analytics": "Análise e Anúncios"
+    "analytics": "Análise e Anúncios",
+    "reports": "MIS e Relatórios"
   },
   "Header": {
     "dashboard": "Painel",
@@ -62,7 +63,8 @@
     "menuSettings": "Configurações",
     "menuSignOut": "Sair",
     "bookings": "Agendamentos",
-    "analytics": "Análise e Anúncios"
+    "analytics": "Análise e Anúncios",
+    "reports": "MIS e Relatórios"
   },
   "ModeToggle": {
     "switchMode": "Mudar para o modo {mode}"

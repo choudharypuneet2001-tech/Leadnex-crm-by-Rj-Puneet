@@ -43,7 +43,8 @@
     "menuSettings": "Settings",
     "menuSignOut": "Sign out",
     "bookings": "Bookings",
-    "analytics": "Analytics & Ads"
+    "analytics": "Analytics & Ads",
+    "reports": "MIS & Reports"
   },
   "Header": {
     "dashboard": "Dashboard",
@@ -62,7 +63,8 @@
     "menuSettings": "Settings",
     "menuSignOut": "Sign out",
     "bookings": "Bookings",
-    "analytics": "Analytics & Ads"
+    "analytics": "Analytics & Ads",
+    "reports": "MIS & Reports"
   },
   "ModeToggle": {
     "switchMode": "Switch to {mode} mode"

@@ -1,70 +1,10 @@
 import { NextResponse } from 'next/server';
 import { getCurrentAccount } from '@/lib/auth/account';
 import { supabaseAdmin } from '@/lib/ai/admin-client';
+import { fetchAllParallel } from '@/lib/supabase/paginated-fetch';
 import { computeAnalytics } from '@/lib/analytics/analytics-service';
 import type { AnalyticsDateRangePreset, DateRangeFilter } from '@/lib/analytics/types';
 import type { Booking, Contact } from '@/types';
-
-const PAGE_SIZE = 1000;
-const MAX_ROWS_GUARD = 50000;
-
-/**
- * Fetches all rows from a PostgREST query by fetching page 0 with exact count,
- * then fetching all remaining 1000-row pages in parallel (saves multiple sequential roundtrips).
- */
-async function fetchAllParallel<T = Record<string, unknown>>(
-  label: string,
-  buildPageQuery: (
-    from: number,
-    to: number,
-    withCount?: boolean,
-  ) => PromiseLike<{ data: T[] | null; count?: number | null; error: unknown }>
-): Promise<T[]> {
-  const firstPage = await buildPageQuery(0, PAGE_SIZE - 1, true);
-  if (firstPage.error) {
-    console.error(`[analytics API] ${label} query failed:`, firstPage.error);
-    throw new Error(`Analytics ${label} query failed`);
-  }
-  if (!firstPage.data || firstPage.data.length === 0) {
-    return [];
-  }
-
-  const results: T[] = [...firstPage.data];
-  if (firstPage.data.length < PAGE_SIZE) {
-    return results;
-  }
-
-  const totalCount =
-    typeof firstPage.count === 'number'
-      ? Math.min(firstPage.count, MAX_ROWS_GUARD)
-      : null;
-
-  if (totalCount !== null) {
-    if (totalCount <= PAGE_SIZE) return results;
-    const pagePromises: PromiseLike<{ data: T[] | null; error: unknown }>[] = [];
-    for (let offset = PAGE_SIZE; offset < totalCount; offset += PAGE_SIZE) {
-      pagePromises.push(buildPageQuery(offset, Math.min(offset + PAGE_SIZE - 1, MAX_ROWS_GUARD - 1), false));
-    }
-    const pages = await Promise.all(pagePromises);
-    for (const page of pages) {
-      if (!page.error && page.data) {
-        results.push(...page.data);
-      }
-    }
-    return results;
-  }
-
-  // Fallback sequential continuation only if count header wasn't returned
-  let offset = PAGE_SIZE;
-  while (offset < MAX_ROWS_GUARD) {
-    const { data, error } = await buildPageQuery(offset, offset + PAGE_SIZE - 1, false);
-    if (error || !data || data.length === 0) break;
-    results.push(...data);
-    if (data.length < PAGE_SIZE) break;
-    offset += PAGE_SIZE;
-  }
-  return results;
-}
 
 export async function GET(request: Request) {
   try {

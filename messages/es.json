@@ -43,7 +43,8 @@
     "menuSettings": "Configuración",
     "menuSignOut": "Cerrar sesión",
     "bookings": "Reservas",
-    "analytics": "Analítica y Anuncios"
+    "analytics": "Analítica y Anuncios",
+    "reports": "MIS y Reportes"
   },
   "Header": {
     "dashboard": "Panel",
@@ -62,7 +63,8 @@
     "menuSettings": "Configuración",
     "menuSignOut": "Cerrar sesión",
     "bookings": "Reservas",
-    "analytics": "Analítica y Anuncios"
+    "analytics": "Analítica y Anuncios",
+    "reports": "MIS y Reportes"
   },
   "ModeToggle": {
     "switchMode": "Cambiar al modo {mode}"
