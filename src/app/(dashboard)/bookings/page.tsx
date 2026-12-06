@@ -93,6 +93,7 @@ import {
 import { toast } from 'sonner';
 import { addContactTag, deleteContactTag } from '@/lib/contacts/tag-api';
 import { useClinics } from '@/hooks/use-clinics';
+import { QuickInboxModal } from '@/components/shared/quick-inbox-modal';
 import { cn } from '@/lib/utils';
 
 const TAG_PRESET_COLORS = [
@@ -1151,6 +1152,7 @@ export default function BookingsPage() {
   const [specificScheduleDate, setSpecificScheduleDate] = useState<string>('');
   const [clinicFilter, setClinicFilter] = useState<string>('all');
   const [selectedTagFilter, setSelectedTagFilter] = useState<string | null>(null);
+  const [quickChatBooking, setQuickChatBooking] = useState<Booking | null>(null);
 
   // New Booking Modal state
   const [createModalOpen, setCreateModalOpen] = useState(false);
@@ -2261,65 +2263,8 @@ export default function BookingsPage() {
     toast.success(`Exported ${filteredBookings.length} bookings to CSV`);
   };
 
-  const handleOpenInbox = async (b: Booking) => {
-    // 1. Direct conversation_id from booking record
-    if (b.conversation_id) {
-      router.push(`/inbox?c=${b.conversation_id}`);
-      return;
-    }
-
-    // 2. Lookup by contact_id if conversation_id was not populated
-    if (b.contact_id) {
-      try {
-        const { data: conv } = await supabase
-          .from('conversations')
-          .select('id')
-          .eq('contact_id', b.contact_id)
-          .order('last_message_at', { ascending: false })
-          .limit(1)
-          .maybeSingle();
-
-        if (conv?.id) {
-          router.push(`/inbox?c=${conv.id}`);
-          return;
-        }
-      } catch (err) {
-        console.warn('[bookings] conversation lookup by contact_id failed:', err);
-      }
-    }
-
-    // 3. Fallback: Lookup by phone number
-    if (b.phone) {
-      try {
-        const digits = b.phone.replace(/\D/g, '');
-        const last10 = digits.slice(-10);
-        const { data: contacts } = await supabase
-          .from('contacts')
-          .select('id')
-          .ilike('phone', `%${last10}%`)
-          .limit(1);
-
-        if (contacts && contacts[0]) {
-          const { data: conv } = await supabase
-            .from('conversations')
-            .select('id')
-            .eq('contact_id', contacts[0].id)
-            .order('last_message_at', { ascending: false })
-            .limit(1)
-            .maybeSingle();
-
-          if (conv?.id) {
-            router.push(`/inbox?c=${conv.id}`);
-            return;
-          }
-        }
-      } catch (err) {
-        console.warn('[bookings] conversation lookup by phone failed:', err);
-      }
-    }
-
-    // 4. Default fallback to general inbox
-    router.push('/inbox');
+  const handleOpenInbox = (b: Booking) => {
+    setQuickChatBooking(b);
   };
 
   // Available clinics for filtering
@@ -5136,6 +5081,22 @@ export default function BookingsPage() {
           />
         )}
       </Dialog>
+
+      {/* Quick Slide-Over Inbox Chat + Patient Details Drawer */}
+      <QuickInboxModal
+        open={!!quickChatBooking}
+        onOpenChange={(isOpen) => {
+          if (!isOpen) setQuickChatBooking(null);
+        }}
+        conversationId={quickChatBooking?.conversation_id}
+        contactId={quickChatBooking?.contact_id}
+        phone={quickChatBooking?.phone}
+        leadName={quickChatBooking?.patient_name}
+        onTagsUpdated={(cId, tagIds, updatedAllTags) => {
+          if (updatedAllTags.length > 0) setAllTags(updatedAllTags);
+          setContactTagsMap((prev) => ({ ...prev, [cId]: tagIds }));
+        }}
+      />
     </div>
   );
 }
