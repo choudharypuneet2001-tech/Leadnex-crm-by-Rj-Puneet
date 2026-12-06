@@ -1,7 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { useRouter } from 'next/navigation';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import {
   TrendingUp,
@@ -72,6 +71,7 @@ import { addContactTag, deleteContactTag } from '@/lib/contacts/tag-api';
 import { findDiseaseVideo, formatDiseaseVideoMessage } from '@/lib/ai/disease-video-links';
 import { SendDiseaseVideoModal } from '@/components/shared/send-disease-video-modal';
 import { LiveVoiceCallDialog } from '@/components/voice/live-voice-call-dialog';
+import { QuickInboxModal } from '@/components/shared/quick-inbox-modal';
 import type {
   AnalyticsSummary,
   AnalyticsDateRangePreset,
@@ -138,7 +138,6 @@ function formatLeadDateTime(dateStr?: string | null): string {
 }
 
 export default function AnalyticsPage() {
-  const router = useRouter();
   const { account, user } = useAuth();
   const supabase = useMemo(() => createClient(), []);
 
@@ -182,6 +181,10 @@ export default function AnalyticsPage() {
   // Live AI Voice Call dialog
   const [voiceCallOpen, setVoiceCallOpen] = useState(false);
   const [selectedVoiceLead, setSelectedVoiceLead] = useState<AnalyticsLeadItem | null>(null);
+
+  // Quick Slide-Over Inbox Chat + Patient Details modal
+  const [quickChatLead, setQuickChatLead] = useState<AnalyticsLeadItem | null>(null);
+  const realtimeSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Tags Map for fast lookup
   const tagsMap = useMemo(() => {
@@ -253,32 +256,24 @@ export default function AnalyticsPage() {
     }
   }, [supabase, account?.id]);
 
-  // Realtime sync + window focus sync so tags added from Inbox / Bookings appear immediately
+  // Realtime sync (debounced so rapid tag edits never stall the UI with full scans)
   useEffect(() => {
-    const handleVisibilityOrFocus = () => {
-      if (document.visibilityState === 'visible') {
+    const scheduleTagsSync = () => {
+      if (realtimeSyncTimerRef.current) clearTimeout(realtimeSyncTimerRef.current);
+      realtimeSyncTimerRef.current = setTimeout(() => {
         void fetchTagsAndNotes();
-      }
+      }, 1500);
     };
-    window.addEventListener('focus', handleVisibilityOrFocus);
-    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
 
     const channel = supabase
       .channel('analytics-tags-notes-realtime')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'contact_tags' }, () => {
-        void fetchTagsAndNotes();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'contact_notes' }, () => {
-        void fetchTagsAndNotes();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'tags' }, () => {
-        void fetchTagsAndNotes();
-      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'contact_tags' }, scheduleTagsSync)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'contact_notes' }, scheduleTagsSync)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tags' }, scheduleTagsSync)
       .subscribe();
 
     return () => {
-      window.removeEventListener('focus', handleVisibilityOrFocus);
-      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      if (realtimeSyncTimerRef.current) clearTimeout(realtimeSyncTimerRef.current);
       supabase.removeChannel(channel);
     };
   }, [supabase, fetchTagsAndNotes]);
@@ -1634,8 +1629,8 @@ export default function AnalyticsPage() {
                         <Button
                           variant="ghost"
                           size="sm"
-                          onClick={() => router.push(`/inbox?contactId=${lead.id}`)}
-                          className="h-7 px-2 text-xs text-purple-600 hover:text-purple-700 hover:bg-purple-50"
+                          onClick={() => setQuickChatLead(lead)}
+                          className="h-7 px-2 text-xs text-purple-600 hover:text-purple-700 hover:bg-purple-50 cursor-pointer"
                         >
                           <MessageSquare className="h-3.5 w-3.5 mr-1" />
                           Chat
@@ -1886,8 +1881,12 @@ export default function AnalyticsPage() {
                 </Button>
                 <Button
                   size="sm"
-                  onClick={() => router.push(`/inbox?contactId=${scriptModalLead.id}`)}
-                  className="bg-purple-600 hover:bg-purple-700 text-white"
+                  onClick={() => {
+                    const target = scriptModalLead;
+                    setScriptModalLead(null);
+                    setQuickChatLead(target);
+                  }}
+                  className="bg-purple-600 hover:bg-purple-700 text-white cursor-pointer"
                 >
                   <MessageSquare className="h-4 w-4 mr-1.5" />
                   Open Inbox Chat
@@ -1984,6 +1983,22 @@ export default function AnalyticsPage() {
         city={selectedVoiceLead?.city || null}
         adName={selectedVoiceLead?.ad_name || null}
         contactId={selectedVoiceLead?.id || null}
+      />
+
+      {/* Quick Slide-Over Inbox Chat + Patient Details Drawer */}
+      <QuickInboxModal
+        open={!!quickChatLead}
+        onOpenChange={(isOpen) => {
+          if (!isOpen) setQuickChatLead(null);
+        }}
+        contactId={quickChatLead?.contact_id || quickChatLead?.id}
+        conversationId={quickChatLead?.conversation_id}
+        phone={quickChatLead?.phone}
+        leadName={quickChatLead?.name}
+        onTagsUpdated={(cId, tagIds, updatedAllTags) => {
+          if (updatedAllTags.length > 0) setAllTags(updatedAllTags);
+          setContactTagsMap((prev) => ({ ...prev, [cId]: tagIds }));
+        }}
       />
     </div>
   );

@@ -2,6 +2,14 @@ import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
 
 export async function middleware(request: NextRequest) {
+  // Self-heal malformed double-host invite links (e.g. /domain/join/<token>)
+  const nestedJoinMatch = request.nextUrl.pathname.match(/^\/[^/]+\/join\/([^/]+)$/);
+  if (nestedJoinMatch) {
+    const url = request.nextUrl.clone();
+    url.pathname = `/join/${nestedJoinMatch[1]}`;
+    return NextResponse.redirect(url);
+  }
+
   let supabaseResponse = NextResponse.next({ request })
 
   const supabase = createServerClient(

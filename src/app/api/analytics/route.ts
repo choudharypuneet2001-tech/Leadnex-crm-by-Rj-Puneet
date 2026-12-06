@@ -6,26 +6,58 @@ import type { AnalyticsDateRangePreset, DateRangeFilter } from '@/lib/analytics/
 import type { Booking, Contact } from '@/types';
 
 const PAGE_SIZE = 1000;
+const MAX_ROWS_GUARD = 50000;
 
 /**
- * Fetches all rows from a PostgREST query by paginating in 1000-row chunks so
- * datasets over 1000 rows (contacts, contact_tags, notes) are never silently truncated.
+ * Fetches all rows from a PostgREST query by fetching page 0 with exact count,
+ * then fetching all remaining 1000-row pages in parallel (saves multiple sequential roundtrips).
  */
-async function fetchAllPaginated<T = any>(
-  buildPageQuery: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: any }>
+async function fetchAllParallel<T = Record<string, unknown>>(
+  buildPageQuery: (
+    from: number,
+    to: number,
+    withCount?: boolean,
+  ) => PromiseLike<{ data: T[] | null; count?: number | null; error: unknown }>
 ): Promise<T[]> {
-  const results: T[] = [];
-  let offset = 0;
+  const firstPage = await buildPageQuery(0, PAGE_SIZE - 1, true);
+  if (firstPage.error || !firstPage.data || firstPage.data.length === 0) {
+    return [];
+  }
 
-  while (true) {
-    const { data, error } = await buildPageQuery(offset, offset + PAGE_SIZE - 1);
+  const results: T[] = [...firstPage.data];
+  if (firstPage.data.length < PAGE_SIZE) {
+    return results;
+  }
+
+  const totalCount =
+    typeof firstPage.count === 'number'
+      ? Math.min(firstPage.count, MAX_ROWS_GUARD)
+      : null;
+
+  if (totalCount !== null) {
+    if (totalCount <= PAGE_SIZE) return results;
+    const pagePromises: PromiseLike<{ data: T[] | null; error: unknown }>[] = [];
+    for (let offset = PAGE_SIZE; offset < totalCount; offset += PAGE_SIZE) {
+      pagePromises.push(buildPageQuery(offset, Math.min(offset + PAGE_SIZE - 1, MAX_ROWS_GUARD - 1), false));
+    }
+    const pages = await Promise.all(pagePromises);
+    for (const page of pages) {
+      if (!page.error && page.data) {
+        results.push(...page.data);
+      }
+    }
+    return results;
+  }
+
+  // Fallback sequential continuation only if count header wasn't returned
+  let offset = PAGE_SIZE;
+  while (offset < MAX_ROWS_GUARD) {
+    const { data, error } = await buildPageQuery(offset, offset + PAGE_SIZE - 1, false);
     if (error || !data || data.length === 0) break;
     results.push(...data);
     if (data.length < PAGE_SIZE) break;
     offset += PAGE_SIZE;
-    if (offset >= 50000) break; // safety guard
   }
-
   return results;
 }
 
@@ -60,52 +92,75 @@ export async function GET(request: Request) {
     // Use admin client scoped strictly to ctx.accountId so CRM-wide tags/notes/contacts
     // added by any team member (inbox, bookings, analytics) load consistently without RLS mismatches.
     const adminDb = ctx.accountId ? supabaseAdmin() : ctx.supabase;
+    const accountId = ctx.accountId;
 
-    const [contactsData, bookingsData, convData, tagsData, notesData] = await Promise.all([
-      fetchAllPaginated((rangeFrom, rangeTo) => {
+    const [contactsData, bookingsData, convData, tagsData, notesData, contactTagsData] = await Promise.all([
+      fetchAllParallel((rangeFrom, rangeTo, withCount) => {
         let q = adminDb
           .from('contacts')
-          .select('*')
+          .select(
+            'id, name, phone, city, ad_name, ad_id, ad_body, created_at, custom_fields',
+            withCount ? { count: 'exact' } : undefined,
+          )
           .order('created_at', { ascending: false })
           .range(rangeFrom, rangeTo);
-        if (ctx!.accountId) q = q.eq('account_id', ctx!.accountId);
+        if (accountId) q = q.eq('account_id', accountId);
         return q;
       }),
-      fetchAllPaginated((rangeFrom, rangeTo) => {
+      fetchAllParallel((rangeFrom, rangeTo, withCount) => {
         let q = adminDb
           .from('bookings')
-          .select('*')
+          .select(
+            'id, contact_id, conversation_id, booking_query_id, patient_name, phone, city, ad_name, ad_id, health_concern, status, website_status, consultation_type, clinic_location, notes, created_at',
+            withCount ? { count: 'exact' } : undefined,
+          )
           .order('created_at', { ascending: false })
           .range(rangeFrom, rangeTo);
-        if (ctx!.accountId) q = q.eq('account_id', ctx!.accountId);
+        if (accountId) q = q.eq('account_id', accountId);
         return q;
       }),
-      fetchAllPaginated((rangeFrom, rangeTo) => {
+      fetchAllParallel((rangeFrom, rangeTo, withCount) => {
         let q = adminDb
           .from('conversations')
-          .select('id, contact_id, created_at, last_message_text, last_message_at')
+          .select(
+            'id, contact_id, created_at, last_message_text, last_message_at',
+            withCount ? { count: 'exact' } : undefined,
+          )
           .order('last_message_at', { ascending: false })
           .range(rangeFrom, rangeTo);
-        if (ctx!.accountId) q = q.eq('account_id', ctx!.accountId);
+        if (accountId) q = q.eq('account_id', accountId);
         return q;
       }),
-      fetchAllPaginated((rangeFrom, rangeTo) => {
+      fetchAllParallel((rangeFrom, rangeTo, withCount) => {
         let q = adminDb
           .from('tags')
-          .select('*')
+          .select('id, name, color, user_id, account_id, created_at', withCount ? { count: 'exact' } : undefined)
           .order('name')
           .range(rangeFrom, rangeTo);
-        if (ctx!.accountId) q = q.eq('account_id', ctx!.accountId);
+        if (accountId) q = q.eq('account_id', accountId);
         return q;
       }),
-      fetchAllPaginated((rangeFrom, rangeTo) => {
+      fetchAllParallel((rangeFrom, rangeTo, withCount) => {
         let q = adminDb
           .from('contact_notes')
-          .select('id, contact_id, note_text, created_at')
+          .select('id, contact_id, note_text, created_at', withCount ? { count: 'exact' } : undefined)
           .order('created_at', { ascending: false })
           .range(rangeFrom, rangeTo);
-        if (ctx!.accountId) q = q.eq('account_id', ctx!.accountId);
+        if (accountId) q = q.eq('account_id', accountId);
         return q;
+      }),
+      fetchAllParallel<{ contact_id: string; tag_id: string }>((rangeFrom, rangeTo, withCount) => {
+        if (accountId) {
+          return adminDb
+            .from('contact_tags')
+            .select('contact_id, tag_id, tags!inner(account_id)', withCount ? { count: 'exact' } : undefined)
+            .eq('tags.account_id', accountId)
+            .range(rangeFrom, rangeTo);
+        }
+        return adminDb
+          .from('contact_tags')
+          .select('contact_id, tag_id', withCount ? { count: 'exact' } : undefined)
+          .range(rangeFrom, rangeTo);
       }),
     ]);
 
@@ -119,39 +174,12 @@ export async function GET(request: Request) {
       last_message_at?: string | null;
     }[];
 
-    // Fetch all contact_tags for every known contact_id in chunks so >1000 rows are never cut off
-    const allContactIds = Array.from(
-      new Set([
-        ...contacts.map((c) => c.id),
-        ...bookings.map((b) => b.contact_id).filter((id): id is string => Boolean(id)),
-      ])
-    );
-
     const contactTagsMap: Record<string, string[]> = {};
-    if (allContactIds.length > 0) {
-      const CHUNK_SIZE = 250;
-      const chunkPromises: Promise<void>[] = [];
-
-      for (let i = 0; i < allContactIds.length; i += CHUNK_SIZE) {
-        const chunk = allContactIds.slice(i, i + CHUNK_SIZE);
-        chunkPromises.push(
-          fetchAllPaginated<{ contact_id: string; tag_id: string }>((rangeFrom, rangeTo) =>
-            adminDb
-              .from('contact_tags')
-              .select('contact_id, tag_id')
-              .in('contact_id', chunk)
-              .range(rangeFrom, rangeTo)
-          ).then((rows) => {
-            for (const row of rows) {
-              if (!contactTagsMap[row.contact_id]) contactTagsMap[row.contact_id] = [];
-              if (!contactTagsMap[row.contact_id].includes(row.tag_id)) {
-                contactTagsMap[row.contact_id].push(row.tag_id);
-              }
-            }
-          })
-        );
+    for (const row of contactTagsData || []) {
+      if (!contactTagsMap[row.contact_id]) contactTagsMap[row.contact_id] = [];
+      if (!contactTagsMap[row.contact_id].includes(row.tag_id)) {
+        contactTagsMap[row.contact_id].push(row.tag_id);
       }
-      await Promise.all(chunkPromises);
     }
 
     const contactNotesMap: Record<string, { id: string; note_text: string; created_at: string }[]> = {};

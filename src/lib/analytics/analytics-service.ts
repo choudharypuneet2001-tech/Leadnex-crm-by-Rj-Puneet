@@ -462,6 +462,7 @@ export function computeAnalytics(
   // 2. Synthesize all leads in this date range
   // A lead is an inbound contact (or a booking if created directly)
   const leadsMap = new Map<string, AnalyticsLeadItem>();
+  const leadsByLast10 = new Map<string, AnalyticsLeadItem>();
 
   for (const c of filteredContacts) {
     const digits = c.phone.replace(/\D/g, '');
@@ -497,7 +498,7 @@ export function computeAnalytics(
 
     const firstMessageAt = getLeadFirstMessageAt(c);
 
-    leadsMap.set(c.id, {
+    const item: AnalyticsLeadItem = {
       id: c.id,
       contact_id: c.id,
       created_at: firstMessageAt,
@@ -520,7 +521,9 @@ export function computeAnalytics(
       conversation_id: conv?.id || matchingBooking?.conversation_id || null,
       notes: matchingBooking?.notes || null,
       ai_analysis,
-    });
+    };
+    leadsMap.set(c.id, item);
+    if (last10) leadsByLast10.set(last10, item);
   }
 
   // If there are bookings in this range whose contact wasn't already included
@@ -529,10 +532,7 @@ export function computeAnalytics(
 
     const digits = b.phone.replace(/\D/g, '');
     const last10 = digits.length >= 10 ? digits.slice(-10) : digits;
-    const existing = Array.from(leadsMap.values()).find((l) => {
-      const lDigits = l.phone.replace(/\D/g, '');
-      return lDigits.slice(-10) === last10;
-    });
+    const existing = last10 ? leadsByLast10.get(last10) : undefined;
 
     if (existing) {
       existing.has_booking = true;

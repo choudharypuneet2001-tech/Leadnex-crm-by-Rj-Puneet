@@ -83,6 +83,7 @@ import { addContactTag, deleteContactTag } from '@/lib/contacts/tag-api';
 import { AiPitchDialog } from '@/components/inbox/ai-pitch-dialog';
 import { SendDiseaseVideoModal } from '@/components/shared/send-disease-video-modal';
 import { LiveVoiceCallDialog } from '@/components/voice/live-voice-call-dialog';
+import { QuickInboxModal } from '@/components/shared/quick-inbox-modal';
 
 const PAGE_SIZE = 25;
 
@@ -442,6 +443,9 @@ export default function ContactsPage() {
   const [voiceCallOpen, setVoiceCallOpen] = useState(false);
   const [selectedVoiceContact, setSelectedVoiceContact] = useState<Contact | null>(null);
 
+  // Quick Slide-Over Inbox Chat + Patient Details modal
+  const [quickChatContact, setQuickChatContact] = useState<Contact | null>(null);
+
   // All tags for display
   const [tagsMap, setTagsMap] = useState<Record<string, Tag>>({});
 
@@ -702,46 +706,8 @@ export default function ContactsPage() {
     }
   };
 
-  const handleOpenInbox = async (contact: Contact) => {
-    try {
-      // 1. Direct lookup in conversations table by contact_id
-      const { data: conv } = await supabase
-        .from('conversations')
-        .select('id')
-        .eq('contact_id', contact.id)
-        .order('last_message_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      if (conv?.id) {
-        router.push(`/inbox?c=${conv.id}`);
-        return;
-      }
-
-      // 2. Fallback lookup by phone digits (last 10 digits)
-      if (contact.phone) {
-        const digits = contact.phone.replace(/\D/g, '');
-        const last10 = digits.slice(-10);
-        const { data: convByPhone } = await supabase
-          .from('conversations')
-          .select('id, contact_id, contacts!inner(phone)')
-          .ilike('contacts.phone', `%${last10}%`)
-          .order('last_message_at', { ascending: false })
-          .limit(1)
-          .maybeSingle();
-
-        if (convByPhone?.id) {
-          router.push(`/inbox?c=${convByPhone.id}`);
-          return;
-        }
-      }
-
-      toast.info('No active conversation found yet, opening CRM Inbox');
-      router.push('/inbox');
-    } catch (err) {
-      console.warn('Inbox lookup error:', err);
-      router.push('/inbox');
-    }
+  const handleOpenInbox = (contact: Contact) => {
+    setQuickChatContact(contact);
   };
 
   const toggleContactTag = async (contactId: string, tagId: string) => {
@@ -2415,6 +2381,30 @@ export default function ContactsPage() {
         city={selectedVoiceContact?.company}
         adName={selectedVoiceContact?.ad_name}
         contactId={selectedVoiceContact?.id}
+      />
+
+      {/* Quick Slide-Over Inbox Chat + Patient Details Drawer */}
+      <QuickInboxModal
+        open={!!quickChatContact}
+        onOpenChange={(isOpen) => {
+          if (!isOpen) setQuickChatContact(null);
+        }}
+        contactId={quickChatContact?.id}
+        phone={quickChatContact?.phone}
+        leadName={quickChatContact?.name}
+        onTagsUpdated={(cId, tagIds, updatedAllTags) => {
+          if (updatedAllTags.length > 0) {
+            const nextMap: Record<string, Tag> = {};
+            updatedAllTags.forEach((t) => {
+              nextMap[t.id] = t;
+            });
+            setTagsMap(nextMap);
+          }
+          setContactTagsMap((prev) => ({ ...prev, [cId]: tagIds }));
+        }}
+        onContactUpdated={(updated) => {
+          setContacts((prev) => prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c)));
+        }}
       />
     </div>
   );

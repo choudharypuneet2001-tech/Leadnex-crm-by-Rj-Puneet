@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import type { Contact, Deal, ContactNote, Tag } from "@/types";
 import {
   Phone,
+  PhoneCall,
   Mail,
   Copy,
   Check,
@@ -20,7 +21,19 @@ import {
   Loader2,
   Ban,
   Pencil,
+  ChevronDown,
+  XCircle,
+  Clock,
+  CheckCircle2,
+  CalendarDays,
+  AlertTriangle,
 } from "lucide-react";
+import {
+  CALL_DISPOSITION_META,
+  getRecommendedFollowupTime,
+  isObsoleteCallLogTagName,
+  type CallDisposition,
+} from "@/lib/bookings/call-log-helpers";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -47,17 +60,28 @@ interface ContactSidebarProps {
   contact: Contact | null;
   onClose?: () => void;
   onUpdateContact?: (contact: Contact) => void;
+  onTagsUpdated?: (contactId: string, tagIds: string[], allTags: Tag[]) => void;
 }
 
 export function ContactSidebar({
   contact,
   onClose,
   onUpdateContact,
+  onTagsUpdated,
 }: ContactSidebarProps) {
   const tSidebar = useTranslations("Inbox.sidebar");
   const tThread = useTranslations("Inbox.messageThread");
 
-  const { accountId } = useAuth();
+  const { accountId, profile, user } = useAuth();
+  const currentAgentName = useMemo(() => {
+    const raw =
+      profile?.full_name ||
+      (user?.user_metadata?.full_name as string | undefined) ||
+      user?.email?.split("@")[0] ||
+      "Staff";
+    return raw.trim() || "Staff";
+  }, [profile?.full_name, user?.user_metadata?.full_name, user?.email]);
+  const [callLogOpen, setCallLogOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [deals, setDeals] = useState<Deal[]>([]);
   const [notes, setNotes] = useState<ContactNote[]>([]);
@@ -184,10 +208,14 @@ export function ContactSidebar({
     const isAssigned = tags.some((t) => t.id === tag.id);
 
     // Instant optimistic update (0ms UI latency)
-    setTags((prev) =>
-      isAssigned
-        ? prev.filter((t) => t.id !== tag.id)
-        : [...prev, { ...tag, contact_tag_id: tag.id }]
+    const nextTags = isAssigned
+      ? tags.filter((t) => t.id !== tag.id)
+      : [...tags, { ...tag, contact_tag_id: tag.id }];
+    setTags(nextTags);
+    onTagsUpdated?.(
+      contact.id,
+      nextTags.map((t) => t.id),
+      allTags,
     );
 
     try {
@@ -200,14 +228,114 @@ export function ContactSidebar({
       }
     } catch (err) {
       // Rollback optimistic update on error
-      setTags((prev) =>
-        isAssigned
-          ? [...prev, { ...tag, contact_tag_id: tag.id }]
-          : prev.filter((t) => t.id !== tag.id)
+      setTags(tags);
+      onTagsUpdated?.(
+        contact.id,
+        tags.map((t) => t.id),
+        allTags,
       );
       toast.error(err instanceof Error ? err.message : 'Failed to update tag');
     }
-  }, [contact, tags]);
+  }, [contact, tags, allTags, onTagsUpdated]);
+
+  const handleLogCallDisposition = useCallback(
+    async (disposition: CallDisposition) => {
+      if (!contact) return;
+      setCallLogOpen(false);
+      const agent = currentAgentName;
+      const followupRec = getRecommendedFollowupTime();
+      const dispMeta = CALL_DISPOSITION_META[disposition];
+      const agentTagName = `Call By ${agent}`;
+      const followupTagName =
+        disposition === "not_connected" || disposition === "callback"
+          ? `Follow-up: ${followupRec}`
+          : null;
+
+      // 0ms optimistic tag assignment
+      const filteredPrev = tags.filter(
+        (t) =>
+          !isObsoleteCallLogTagName(
+            t.name,
+            agentTagName,
+            dispMeta.tagName,
+            followupTagName,
+          ),
+      );
+
+      const ensureOptimisticTag = (name: string, color: string): Tag & { contact_tag_id: string } => {
+        const existing = allTags.find((t) => t.name.toLowerCase() === name.toLowerCase());
+        if (existing) return { ...existing, contact_tag_id: existing.id };
+        const tempId = `temp-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+        return {
+          id: tempId,
+          user_id: user?.id || "",
+          name,
+          color,
+          created_at: new Date().toISOString(),
+          contact_tag_id: tempId,
+        };
+      };
+
+      const optimisticAdded = [
+        ensureOptimisticTag(agentTagName, "#8b5cf6"),
+        ensureOptimisticTag(dispMeta.tagName, dispMeta.color),
+      ];
+      if (followupTagName) {
+        optimisticAdded.push(ensureOptimisticTag(followupTagName, "#0284c7"));
+      }
+
+      const nextTags = [...filteredPrev];
+      for (const candidate of optimisticAdded) {
+        if (!nextTags.some((t) => t.name.toLowerCase() === candidate.name.toLowerCase())) {
+          nextTags.push(candidate);
+        }
+      }
+      setTags(nextTags);
+
+      if (disposition === "confirmed") {
+        toast.success(`Call Confirmed by ${agent}! Tags auto-assigned.`);
+      } else if (disposition === "not_connected" || disposition === "callback") {
+        toast.info(`${dispMeta.tagName} logged by ${agent}. Follow-up: ${followupRec}`);
+      } else {
+        toast.success(`${dispMeta.tagName} logged by ${agent}`);
+      }
+
+      try {
+        const res = await fetch("/api/bookings/call-log", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contactId: contact.id,
+            disposition,
+            agentName: agent,
+            followupRec,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.error || "Call status save karne me error aayi");
+        }
+        const serverAllTags = (Array.isArray(data.allTags) ? data.allTags : allTags) as Tag[];
+        const serverIds = (Array.isArray(data.contactTagIds) ? data.contactTagIds : []) as string[];
+        if (Array.isArray(data.allTags)) {
+          setAllTags(serverAllTags);
+        }
+        if (serverIds.length > 0) {
+          const reconciled = serverIds
+            .map((id) => serverAllTags.find((t) => t.id === id))
+            .filter((t): t is Tag => Boolean(t))
+            .map((t) => ({ ...t, contact_tag_id: t.id }));
+          setTags(reconciled);
+          onTagsUpdated?.(contact.id, serverIds, serverAllTags);
+        }
+      } catch (err) {
+        console.error("[ContactSidebar] call-log error:", err);
+        toast.error(err instanceof Error ? err.message : "Call status save karne me error aayi");
+        void fetchContactData();
+      }
+    },
+    [contact, currentAgentName, tags, allTags, user?.id, onTagsUpdated, fetchContactData],
+  );
 
   // Load on contact change. setContactData/setTags run inside async
   // Supabase callbacks, not synchronously in the effect body.
@@ -552,6 +680,93 @@ export function ContactSidebar({
 
           {/* Divider */}
           <div className="my-4 border-t border-border" />
+
+          {/* Quick Call Log (Auto-assigns Call By Agent + Status + Follow-up Tags) */}
+          <div className="mb-4">
+            <div className="flex items-center justify-between px-1 mb-2">
+              <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                <PhoneCall className="h-3 w-3 text-primary" />
+                Call Log
+              </div>
+              <span className="text-[10px] text-muted-foreground truncate max-w-[115px]">
+                By {currentAgentName}
+              </span>
+            </div>
+            <Popover open={callLogOpen} onOpenChange={setCallLogOpen}>
+              <PopoverTrigger className="flex w-full items-center justify-between rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground shadow-2xs transition-colors hover:bg-muted cursor-pointer">
+                <span className="flex items-center gap-2">
+                  <PhoneCall className="h-3.5 w-3.5 text-primary" />
+                  <span>Log Call Status (टैग लगाएं)</span>
+                </span>
+                <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-64 p-1.5 shadow-lg">
+                <div className="px-2 py-1 text-[11px] font-bold text-muted-foreground uppercase tracking-wider flex items-center justify-between border-b border-border pb-1.5 mb-1">
+                  <span>Agent Call Action</span>
+                  <span className="text-[10px] text-primary font-normal truncate max-w-[110px]">
+                    By {currentAgentName}
+                  </span>
+                </div>
+                <div className="space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleLogCallDisposition("not_connected")}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-rose-700 hover:bg-rose-50 dark:text-rose-300 dark:hover:bg-rose-950/40 cursor-pointer"
+                  >
+                    <XCircle className="h-3.5 w-3.5 text-rose-600 shrink-0" />
+                    <div className="flex flex-col">
+                      <span className="font-semibold">{CALL_DISPOSITION_META.not_connected.title}</span>
+                      <span className="text-[10px] text-muted-foreground">{CALL_DISPOSITION_META.not_connected.subtitle}</span>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleLogCallDisposition("callback")}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/40 cursor-pointer"
+                  >
+                    <Clock className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                    <div className="flex flex-col">
+                      <span className="font-semibold">{CALL_DISPOSITION_META.callback.title}</span>
+                      <span className="text-[10px] text-muted-foreground">{CALL_DISPOSITION_META.callback.subtitle}</span>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleLogCallDisposition("confirmed")}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-emerald-700 hover:bg-emerald-50 dark:text-emerald-300 dark:hover:bg-emerald-950/40 cursor-pointer"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                    <div className="flex flex-col">
+                      <span className="font-semibold">{CALL_DISPOSITION_META.confirmed.title}</span>
+                      <span className="text-[10px] text-muted-foreground">{CALL_DISPOSITION_META.confirmed.subtitle}</span>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleLogCallDisposition("reschedule")}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-sky-700 hover:bg-sky-50 dark:text-sky-300 dark:hover:bg-sky-950/40 cursor-pointer"
+                  >
+                    <CalendarDays className="h-3.5 w-3.5 text-sky-600 shrink-0" />
+                    <div className="flex flex-col">
+                      <span className="font-semibold">{CALL_DISPOSITION_META.reschedule.title}</span>
+                      <span className="text-[10px] text-muted-foreground">{CALL_DISPOSITION_META.reschedule.subtitle}</span>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleLogCallDisposition("not_interested")}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+                    <div className="flex flex-col">
+                      <span className="font-semibold">{CALL_DISPOSITION_META.not_interested.title}</span>
+                      <span className="text-[10px] text-muted-foreground">{CALL_DISPOSITION_META.not_interested.subtitle}</span>
+                    </div>
+                  </button>
+                </div>
+              </PopoverContent>
+            </Popover>
+          </div>
 
           {/* Tags */}
           <div>

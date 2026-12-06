@@ -138,3 +138,16 @@ describe("middleware — every dashboard route requires a session", () => {
     expect(new URL(res.headers.get("location")!).pathname).toBe("/login");
   });
 });
+
+describe("middleware — malformed double-host invite link redirect", () => {
+  it("redirects /domain/join/<token> cleanly to /join/<token>", async () => {
+    mockUser = null;
+    const res = await middleware(
+      new NextRequest(
+        "https://app.test/leadnex-crm-by-rj-puneet-production.up.railway.app/join/tok-123",
+      ),
+    );
+    expect(res.status).toBe(307);
+    expect(new URL(res.headers.get("location")!).pathname).toBe("/join/tok-123");
+  });
+});
