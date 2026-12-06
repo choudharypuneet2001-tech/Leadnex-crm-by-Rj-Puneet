@@ -480,10 +480,95 @@ const MONTH_INDEX_MAP: Record<string, number> = {
   dec: 11, december: 11, 'दिसंबर': 11, 'दिसम्बर': 11,
 }
 
+const WEEKDAY_PATTERNS: { dayIndex: number; patterns: RegExp[] }[] = [
+  {
+    dayIndex: 0,
+    patterns: [/\b(?:sun|sunday|ravivar|raviwar|itvar|itwar|etwar)\b/i, /रविवार|इतवार|ऐतवार/],
+  },
+  {
+    dayIndex: 1,
+    patterns: [/\b(?:mon|monday|somwar|somvar)\b/i, /सोमवार|सोम/],
+  },
+  {
+    dayIndex: 2,
+    patterns: [/\b(?:tue|tues|tuesday|mangalvar|mangalwar|mangal)\b/i, /मंगलवार|मंगल/],
+  },
+  {
+    dayIndex: 3,
+    patterns: [/\b(?:wed|weds|wednesday|budhwar|budhvar|budh)\b/i, /बुधवार|बुध/],
+  },
+  {
+    dayIndex: 4,
+    patterns: [/\b(?:thu|thur|thurs|thursday|guruwar|guruvar|veerwar|virwar|brihaspatiwar|brihaspativar)\b/i, /गुरुवार|वीरवार|बृहस्पतिवार/],
+  },
+  {
+    dayIndex: 5,
+    patterns: [/\b(?:fri|friday|shukrawar|shukravar|shukravaar)\b/i, /शुक्रवार|शुक्र/],
+  },
+  {
+    dayIndex: 6,
+    patterns: [/\b(?:sat|saturday|shanivar|shaniwar)\b/i, /शनिवार|शनीवार|शनि/],
+  },
+]
+
+const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+]
+
+const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+
+const HINDI_DAY_NAMES = ['रविवार', 'सोमवार', 'मंगलवार', 'बुधवार', 'गुरुवार', 'शुक्रवार', 'शनिवार']
+
+/** Formats an IST calendar date as e.g. "9 December 2026 (Wednesday)". */
+export function formatISTDateWithWeekday(d: Date): string {
+  return `${d.getDate()} ${MONTH_NAMES[d.getMonth()]} ${d.getFullYear()} (${DAY_NAMES[d.getDay()]})`
+}
+
 /**
- * Attempts to parse an explicit or conversational date string into a local calendar Date (IST).
+ * Extracts a weekday index (0=Sun..6=Sat) from Hindi, Hinglish, or English text.
+ * Returns null if no weekday is mentioned or multiple conflicting weekdays exist.
  */
-export function parseCalendarDateIST(dateInput?: string | null, referenceNow?: Date): Date | null {
+export function extractWeekdayFromText(input?: string | null): { dayIndex: number; explicitNextWeek: boolean } | null {
+  if (!input || !input.trim()) return null
+  const text = input.trim()
+  const matched: number[] = []
+
+  for (const entry of WEEKDAY_PATTERNS) {
+    if (entry.patterns.some((re) => re.test(text))) {
+      matched.push(entry.dayIndex)
+    }
+  }
+
+  if (matched.length !== 1) return null
+
+  const explicitNextWeek =
+    /\b(?:next\s+week|agle\s+hafte|agla\s+hafte)\b/i.test(text) ||
+    /(?:अगले\s*हफ्ते|आने\s*वाले\s*हफ्ते)/.test(text) ||
+    (/\b(?:next|agla|agle)\b/i.test(text) || /अगले|अगला/.test(text))
+
+  return { dayIndex: matched[0], explicitNextWeek }
+}
+
+/** Resolves the upcoming IST calendar Date for a given weekday index (0=Sun..6=Sat). */
+export function resolveUpcomingWeekdayIST(
+  dayIndex: number,
+  referenceNow?: Date,
+  explicitNextWeek = false,
+): Date {
+  const todayIST = getTodayIST(referenceNow)
+  const diff = (dayIndex - todayIST.getDay() + 7) % 7
+  const offset = diff === 0 && explicitNextWeek ? 7 : diff
+  const target = new Date(todayIST)
+  target.setDate(target.getDate() + offset)
+  return target
+}
+
+/**
+ * Checks whether the string contains an explicit calendar date (ISO, DD/MM/YYYY, or "8 December [2026]")
+ * as opposed to relative words or pure weekday mentions.
+ */
+export function parseExplicitNumericOrMonthDateIST(dateInput?: string | null, referenceNow?: Date): Date | null {
   if (!dateInput || !dateInput.trim()) return null
   let text = dateInput.trim()
 
@@ -491,23 +576,7 @@ export function parseCalendarDateIST(dateInput?: string | null, referenceNow?: D
   const hindiDigits = ['०', '१', '२', '३', '४', '५', '६', '७', '८', '९']
   text = text.replace(/[०-९]/g, (c) => String(hindiDigits.indexOf(c)))
 
-  const lower = text.toLowerCase()
   const todayIST = getTodayIST(referenceNow)
-
-  // Explicit relative words
-  if (/\b(?:parso|parson|day\s+after\s+tomorrow)\b/i.test(lower) || /परसों/.test(text)) {
-    const d = new Date(todayIST)
-    d.setDate(d.getDate() + 2)
-    return d
-  }
-  if (/\b(?:kal|tomorrow)\b/i.test(lower) || /कल/.test(text)) {
-    const d = new Date(todayIST)
-    d.setDate(d.getDate() + 1)
-    return d
-  }
-  if (/\b(?:aaj|today)\b/i.test(lower) || /आज/.test(text)) {
-    return todayIST
-  }
 
   // ISO format: YYYY-MM-DD
   const isoMatch = text.match(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/)
@@ -558,18 +627,71 @@ export function parseCalendarDateIST(dateInput?: string | null, referenceNow?: D
 }
 
 /**
+ * Attempts to parse an explicit, relative, or weekday conversational date string
+ * into a local calendar Date (IST).
+ */
+export function parseCalendarDateIST(dateInput?: string | null, referenceNow?: Date): Date | null {
+  if (!dateInput || !dateInput.trim()) return null
+  let text = dateInput.trim()
+
+  // Convert Hindi digits to ASCII
+  const hindiDigits = ['०', '१', '२', '३', '४', '५', '६', '७', '८', '९']
+  text = text.replace(/[०-९]/g, (c) => String(hindiDigits.indexOf(c)))
+
+  const lower = text.toLowerCase()
+  const todayIST = getTodayIST(referenceNow)
+
+  // 1. Explicit numeric or month calendar date (e.g. "9 December 2026", "2026-12-08", "08/12/2026")
+  const explicitDate = parseExplicitNumericOrMonthDateIST(text, referenceNow)
+  if (explicitDate) return explicitDate
+
+  // 2. Explicit relative words (strict IST priority)
+  if (/\b(?:narso|narson)\b/i.test(lower) || /नरसों/.test(text)) {
+    const d = new Date(todayIST)
+    d.setDate(d.getDate() + 3)
+    return d
+  }
+  if (/\b(?:parso|parson|day\s+after\s+tomorrow)\b/i.test(lower) || /परसों/.test(text)) {
+    const d = new Date(todayIST)
+    d.setDate(d.getDate() + 2)
+    return d
+  }
+  if ((/\b(?:kal|tomorrow)\b/i.test(lower) || /कल/.test(text)) && !/\baaj\b/i.test(lower)) {
+    const d = new Date(todayIST)
+    d.setDate(d.getDate() + 1)
+    return d
+  }
+  if (/\b(?:aaj|today)\b/i.test(lower) || /आज/.test(text)) {
+    return todayIST
+  }
+
+  // 3. Weekday mention (e.g. "budhwar", "wednesday", "बुधवार", "somwar", "mangalvar")
+  const weekday = extractWeekdayFromText(text)
+  if (weekday) {
+    return resolveUpcomingWeekdayIST(weekday.dayIndex, referenceNow, weekday.explicitNextWeek)
+  }
+
+  return null
+}
+
+/**
  * Returns true if the given date string / user message explicitly refers to a Tuesday.
  */
 export function isDateOnTuesday(dateInput?: string | null, referenceNow?: Date): boolean {
   if (!dateInput || !dateInput.trim()) return false
   const text = dateInput.trim()
 
-  // Explicit weekday mention
+  // When an explicit numeric/month date is present (e.g. "9 December 2026"), trust the real IST calendar day
+  const explicitDate = parseExplicitNumericOrMonthDateIST(text, referenceNow)
+  if (explicitDate) {
+    return explicitDate.getDay() === 2
+  }
+
+  // Explicit weekday mention without a conflicting explicit numeric date
   if (/\b(?:tue|tues|tuesday|mangalvar|mangalwar|mangal)\b/i.test(text) || /मंगलवार|मंगल/.test(text)) {
     return true
   }
 
-  // Explicitly specifies another weekday -> not Tuesday unless a parsed date overrides
   const parsed = parseCalendarDateIST(text, referenceNow)
   if (parsed) {
     return parsed.getDay() === 2 // 2 === Tuesday
@@ -580,30 +702,28 @@ export function isDateOnTuesday(dateInput?: string | null, referenceNow?: Date):
 
 /**
  * Generates a 14-day calendar schedule in IST so the LLM always knows exact weekdays
- * (specifically which dates fall on Tuesdays).
+ * (specifically which dates fall on Tuesdays and how Hindi/English weekdays map to IST dates).
  */
 export function getUpcomingCalendarContext(days: number = 14, referenceNow?: Date): string {
   const start = getTodayIST(referenceNow)
-  const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
-  const monthNames = [
-    'January', 'February', 'March', 'April', 'May', 'June',
-    'July', 'August', 'September', 'October', 'November', 'December',
-  ]
   const lines: string[] = []
   const tuesdays: string[] = []
 
   for (let i = 0; i < days; i++) {
     const d = new Date(start)
     d.setDate(start.getDate() + i)
-    const label = `${d.getDate()} ${monthNames[d.getMonth()]} ${d.getFullYear()}`
-    const dayName = dayNames[d.getDay()]
-    const tag = i === 0 ? ' (Today)' : i === 1 ? ' (Tomorrow)' : i === 2 ? ' (Day after tomorrow)' : ''
-    lines.push(`${label} = ${dayName}${tag}`)
-    if (d.getDay() === 2) tuesdays.push(label)
+    const label = `${d.getDate()} ${MONTH_NAMES[d.getMonth()]} ${d.getFullYear()}`
+    const dayIdx = d.getDay()
+    const dayName = DAY_NAMES[dayIdx]
+    const hindiDay = HINDI_DAY_NAMES[dayIdx]
+    const relTag = i === 0 ? ' [TODAY / आज]' : i === 1 ? ' [TOMORROW / कल]' : i === 2 ? ' [DAY AFTER TOMORROW / परसों]' : ''
+    const closedTag = dayIdx === 2 ? ' [CLOSED IN KOLKATA, AMRITSAR, DELHI, REWARI, LUDHIANA, PATNA, RANCHI, LUCKNOW]' : ''
+    lines.push(`${label} = ${dayName} (${hindiDay})${relTag}${closedTag}`)
+    if (dayIdx === 2) tuesdays.push(label)
   }
 
   return (
-    `Upcoming 14 Days Calendar (IST):\n` +
+    `Upcoming 14 Days Calendar (Asia/Kolkata IST):\n` +
     lines.map((l) => `  • ${l}`).join('\n') +
     `\n  • UPCOMING TUESDAYS (CLOSED in Kolkata, Amritsar, Delhi, Rewari, Ludhiana, Patna, Ranchi, Lucknow): ${tuesdays.join(', ')}`
   )

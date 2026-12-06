@@ -33,8 +33,14 @@ import {
   isTuesdayClosedCity,
   isDateOnTuesday,
   formatTuesdayClosedMessage,
+  parseCalendarDateIST,
+  extractWeekdayFromText,
+  resolveUpcomingWeekdayIST,
+  formatISTDateWithWeekday,
+  parseExplicitNumericOrMonthDateIST,
 } from './clinics'
 import { getManagedDiseaseVideos } from './disease-video-links'
+import { classifyInboundImageReport } from './vision'
 
 interface DispatchArgs {
   /** Tenancy key — drives config, contact, and whatsapp_config lookups. */
@@ -50,6 +56,14 @@ interface DispatchArgs {
   inboundMessageId?: string
   /** True when inbound was triggered from an ad referral */
   isAdReferral?: boolean
+  /** Exact WhatsApp message type when dispatched from webhook (text/image/video/document/etc.) */
+  inboundContentType?: string
+  /** Media URL (Supabase chat-media or proxy URL) for inbound image/video/document */
+  inboundMediaUrl?: string
+  /** MIME type of the inbound attachment */
+  inboundMediaType?: string
+  /** Caption accompanying an inbound image/video/document, if any */
+  inboundCaption?: string
 }
 
 /**
@@ -80,6 +94,10 @@ export async function dispatchInboundToAiReply(
     contactId,
     configOwnerUserId,
     inboundMessageId,
+    inboundContentType,
+    inboundMediaUrl,
+    inboundMediaType,
+    inboundCaption,
   } = args
 
   try {
@@ -263,6 +281,37 @@ export async function dispatchInboundToAiReply(
     const targetLanguage = resolveConversationLanguage(userMsg, messages)
     const isEnglish = targetLanguage.code === 'en' || isEnglishMessage(userMsg)
 
+    // For inbound images, inspect pixels via Vision to distinguish real medical reports
+    // from personal photos/selfies/greetings before generating a reply.
+    let imageReportStatus: 'verified_report' | 'non_medical_photo' | 'unverified_image' | null = null
+    if (inboundContentType === 'image') {
+      const captionMentionsReport =
+        /\b(?:report|reports|ultrasound|sonography|usg|scan|blood\s*test|hsg|amh|semen|prescription|x-ray|mri)\b/i.test(
+          inboundCaption || '',
+        ) || /(?:रिपोर्ट|अल्ट्रासाउंड|जांच|पर्चा)/.test(inboundCaption || '')
+
+      if (inboundMediaUrl) {
+        const vision = await classifyInboundImageReport({
+          config,
+          db,
+          accountId,
+          mediaUrl: inboundMediaUrl,
+          mediaType: inboundMediaType,
+          caption: inboundCaption,
+        })
+        if (vision.evaluated) {
+          imageReportStatus = vision.isMedicalReport ? 'verified_report' : 'non_medical_photo'
+          console.log(
+            `[ai auto-reply] vision media check for ${conversationId}: category=${vision.category}, medical=${vision.isMedicalReport}`,
+          )
+        } else {
+          imageReportStatus = captionMentionsReport ? 'verified_report' : 'unverified_image'
+        }
+      } else {
+        imageReportStatus = captionMentionsReport ? 'verified_report' : 'unverified_image'
+      }
+    }
+
     const systemPrompt = buildSystemPrompt({
       userPrompt: config.systemPrompt,
       mode: 'auto_reply',
@@ -276,7 +325,10 @@ export async function dispatchInboundToAiReply(
       },
       isEnglish,
       targetLanguage,
-      latestUserMsg: userMsg,
+      latestUserMsg:
+        imageReportStatus === 'non_medical_photo'
+          ? `${userMsg}\n[SYSTEM NOTE: The image the patient just sent is a personal/casual non-medical photo, NOT a medical report.]`
+          : userMsg,
       diseaseVideos: managedVideos,
     })
 
@@ -368,10 +420,19 @@ export async function dispatchInboundToAiReply(
       }
     }
 
-    // Strict Tuesday Closure Enforcement before saving booking:
-    // Closed on Tuesdays: Kolkata, Amritsar, Delhi, Rewari, Ludhiana, Patna, Ranchi, Lucknow.
-    // Open all 7 days (including Tuesday): Hisar & Jaipur.
+    // Reconcile requested weekday (e.g. patient asked for "budhwar" = Wednesday,
+    // prevent LLM from accidentally emitting a Tuesday date) and enforce Tuesday closure.
+    let reconciledPreferredDate: string | null = null
     if (effectiveBooking) {
+      const reconciled = reconcileRequestedWeekdayDate(
+        messages,
+        effectiveBooking.preferred_date,
+      )
+      if (reconciled) {
+        effectiveBooking.preferred_date = reconciled
+        reconciledPreferredDate = reconciled
+      }
+
       const bookingCityCandidate =
         effectiveBooking.clinic_location?.trim() ||
         effectiveBooking.city?.trim() ||
@@ -399,7 +460,7 @@ export async function dispatchInboundToAiReply(
         const queryId = assignedQueryId
 
         let patientName =
-          (effectiveBooking.patient_name && !effectiveBooking.patient_name.includes('['))
+          (effectiveBooking.patient_name && !isPlaceholderValue(effectiveBooking.patient_name))
             ? effectiveBooking.patient_name.trim()
             : (effectiveName || 'Patient')
 
@@ -408,13 +469,13 @@ export async function dispatchInboundToAiReply(
         }
 
         const phone =
-          (effectiveBooking.phone && !effectiveBooking.phone.includes('['))
+          (effectiveBooking.phone && !isPlaceholderValue(effectiveBooking.phone))
             ? effectiveBooking.phone.trim()
             : (effectivePhone || '')
 
         const rawCity = effectiveBooking.city?.trim() || ''
         const city =
-          rawCity && !rawCity.includes('[') && !rawCity.includes('शहर') && rawCity.toLowerCase() !== 'naam' && rawCity.toLowerCase() !== 'patient'
+          rawCity && !isPlaceholderValue(rawCity)
             ? rawCity
             : (effectiveCity || '')
 
@@ -422,9 +483,9 @@ export async function dispatchInboundToAiReply(
         const preferredTime = effectiveBooking.preferred_time?.trim() || ''
         const rawHealthConcern = effectiveBooking.health_concern?.trim() || ''
         const healthConcern =
-          rawHealthConcern && !rawHealthConcern.includes('[') && !rawHealthConcern.toLowerCase().includes('yahan')
+          rawHealthConcern && !isPlaceholderValue(rawHealthConcern)
             ? rawHealthConcern
-            : (tracedConcern || (contact?.ad_name ? `Consultation for ${contact.ad_name}` : 'Women Reproductive Health & Ayurvedic Care'))
+            : (tracedConcern || (contact?.ad_name ? `Consultation for ${contact.ad_name}` : 'Ayurvedic Health Consultation'))
 
         // If city is NOT one of the 9 clinic cities, consultationType MUST BE video_consultation!
         const consultationType =
@@ -549,7 +610,7 @@ export async function dispatchInboundToAiReply(
         ? effectiveBooking.phone.trim()
         : (effectivePhone || '')
     const finalConcern =
-      (effectiveBooking?.health_concern && !effectiveBooking.health_concern.includes('['))
+      (effectiveBooking?.health_concern && !isPlaceholderValue(effectiveBooking.health_concern))
         ? effectiveBooking.health_concern.trim()
         : (tracedConcern || contact?.ad_name || 'Ayurvedic Health Consultation')
 
@@ -558,9 +619,44 @@ export async function dispatchInboundToAiReply(
       replyText = replyText.replace(/#GYN-[A-Za-z0-9_-]+/gi, assignedQueryId)
     }
 
-    // Clean up any stray template placeholders so patients never see developer notes
+    // If the requested weekday was reconciled OR effectiveBooking has a parsed calendar date
+    // that differs from what the model wrote in the receipt text, rewrite the receipt date cleanly.
+    if (effectiveBooking && !tuesdayBlockedCity) {
+      const targetDateLabel =
+        reconciledPreferredDate ||
+        (effectiveBooking.preferred_date && !isPlaceholderValue(effectiveBooking.preferred_date)
+          ? normalizePreferredDate(effectiveBooking.preferred_date)
+          : '')
+      if (targetDateLabel) {
+        const targetParsed = parseCalendarDateIST(targetDateLabel)
+        const timeSuffix = effectiveBooking.preferred_time?.trim()
+          ? `, ${effectiveBooking.preferred_time.trim()}`
+          : ''
+        replyText = replyText.replace(
+          /(🗓️\s*Preferred Date & Time:\s*)([^\n]+)/gi,
+          (full, prefix, existingVal) => {
+            const existingParsed = parseCalendarDateIST(existingVal)
+            if (
+              reconciledPreferredDate ||
+              (targetParsed && existingParsed && targetParsed.getTime() !== existingParsed.getTime())
+            ) {
+              return `${prefix}${targetDateLabel}${timeSuffix}`
+            }
+            return full
+          },
+        )
+      }
+    }
+
+    // Clean up any stray template placeholders so patients never see developer notes like "[आपने पहले बताया था]"
     replyText = replyText.replace(/\s*\(yahan aapka health concern[\s\S]*?\)/gi, '')
-    replyText = replyText.replace(/\[(?:Takleef|Concern|Takleef\/Concern|Health Concern|Actual Takleef|Actual Problem)\]/gi, finalConcern)
+    replyText = replyText.replace(
+      /\[(?:Takleef|Concern|Takleef\/Concern|Health Concern|Actual Takleef|Actual Problem|आपने पहले बताया था|समस्या[^\]]*)\]/gi,
+      finalConcern,
+    )
+    replyText = replyText.replace(/(🩺\s*स्वास्थ्य समस्या:\s*)([^\n]+)/gi, (_m, prefix, val) => {
+      return isPlaceholderValue(val) ? `${prefix}${finalConcern}` : `${prefix}${val.trim()}`
+    })
     replyText = replyText.replace(/\[(?:Random 4 digits|Random 4 Digits|\.\.\.|XXXX)\]/gi, (assignedQueryId || '#GYN-001').replace('#GYN-', ''))
     replyText = replyText.replace(/\[(?:Actual Age \/ Umar|Actual Age|Age|Umar)\]/gi, finalAge)
     replyText = replyText.replace(/\[(?:Actual Phone|Phone|Mobile)\]/gi, finalPhone)
@@ -648,20 +744,69 @@ export async function dispatchInboundToAiReply(
       }
     }
 
-    // Dedicated Inbound Report / Document Shared Handler:
-    const isReportShared =
-      userMsg.includes('[Patient sent a report') ||
-      userMsg.includes('[Photo / Report') ||
-      userMsg.includes('[Document / Report') ||
-      /\b(?:reports?\s*(?:bhej\s*di|bheji|dekh|check|dekho|dekhna)|ye\s*dekho\s*report|ye\s*meri\s*report|shared?\s*reports?)\b/i.test(userMsg) ||
-      /(?:रिपोर्ट\s*(?:भेज\s*दी|भेजी|देखें|देखिये|चेक\s*करें|शेयर\s*की)|ये\s*रिपोर्ट\s*है)/.test(userMsg)
+    // Dedicated Inbound Media & Report Verification Handler:
+    // - Non-medical personal photos / selfies / greetings must NOT receive the "Report" thank-you.
+    // - Random videos must NOT receive the "Report" thank-you.
+    // - Only verified medical report photos, PDFs/documents, or explicit report messages trigger STAGE 4.
+    const isVideoInbound =
+      inboundContentType === 'video' || userMsg.includes('[Patient sent a video]')
+    const hasBookingReply =
+      replyText.includes('Booking ID') ||
+      replyText.includes('📋 Booking ID') ||
+      replyText.includes('सफलतापूर्वक दर्ज')
 
-    if (
-      isReportShared &&
-      !replyText.includes('Booking ID') &&
-      !replyText.includes('📋 Booking ID') &&
-      !replyText.includes('सफलतापूर्वक दर्ज')
-    ) {
+    const explicitReportTextMention =
+      /\b(?:reports?\s*(?:bhej\s*di|bheji|dekh|check|dekho|dekhna)|ye\s*dekho\s*report|ye\s*meri\s*report|shared?\s*reports?)\b/i.test(
+        userMsg,
+      ) ||
+      /(?:रिपोर्ट\s*(?:भेज\s*दी|भेजी|देखें|देखिये|चेक\s*करें|शेयर\s*की)|ये\s*रिपोर्ट\s*है)/.test(
+        userMsg,
+      )
+
+    const isReportShared =
+      !isVideoInbound &&
+      imageReportStatus !== 'non_medical_photo' &&
+      imageReportStatus !== 'unverified_image' &&
+      (imageReportStatus === 'verified_report' ||
+        inboundContentType === 'document' ||
+        userMsg.includes('[Document / Report') ||
+        userMsg.includes('[Patient sent a report document') ||
+        // Legacy callers without inboundContentType that pass '[Patient sent a report...'
+        (!inboundContentType && userMsg.includes('[Patient sent a report')) ||
+        (!inboundContentType && userMsg.includes('[Photo / Report')) ||
+        explicitReportTextMention)
+
+    if (isVideoInbound && !hasBookingReply) {
+      const hasDetailedCaption =
+        Boolean(inboundCaption?.trim()) && inboundCaption!.trim().length >= 25
+      if (!hasDetailedCaption || replyText.includes('Report / details')) {
+        replyText = isEnglish
+          ? 'Thank you for sharing the video. 🙏\n' +
+            '---\n' +
+            'Could you please write and tell us what health concern you would like to discuss, or send a clear photo/PDF if you have any medical report? 🌸'
+          : 'हमें आपका video मिला है। 🙏\n' +
+            '---\n' +
+            'कृपया लिखकर बताइए आपको क्या health problem आ रही है या आप किस बारे में जानना चाहते हैं? अगर आपके पास कोई Medical Report (Ultrasound, Blood Test आदि) है तो कृपया उसकी साफ photo या PDF भेजें। 🌸'
+      }
+    } else if (imageReportStatus === 'non_medical_photo' && !hasBookingReply) {
+      const hasDetailedCaption =
+        Boolean(inboundCaption?.trim()) && inboundCaption!.trim().length >= 25
+      if (!hasDetailedCaption || replyText.includes('Report / details')) {
+        replyText = isEnglish
+          ? 'We received your photo, though it looks like a general photo rather than a medical report. 🙏\n' +
+            '---\n' +
+            'If you have any medical reports (Ultrasound, Blood Test, HSG, or Doctor Prescription), please share a clear photo or PDF — or write down your main health concern so our Senior Doctors team can help! 🌸'
+          : 'हमें आपकी photo मिली है, लेकिन यह कोई Medical Report नहीं लग रही है। 🙏\n' +
+            '---\n' +
+            'अगर आपके पास कोई पुरानी Report (जैसे Ultrasound, Blood Test, HSG या Doctor Prescription) है तो कृपया उसकी साफ photo या PDF भेजें — या अपनी मुख्य health problem लिखकर बताएं ताकि हमारी Senior Doctors टीम आपकी सही मदद कर सके। 🌸'
+      }
+    } else if (imageReportStatus === 'unverified_image' && !hasBookingReply) {
+      if (!inboundCaption?.trim() || replyText.includes('Report / details')) {
+        replyText = isEnglish
+          ? 'We received your image. 🙏 Could you please let us know what this is regarding, or share your main health concern / clear medical report photo or PDF? 🌸'
+          : 'हमें आपकी photo मिल गई है। 🙏 कृपया बताइए इसके बारे में आप खास क्या पूछना चाहते हैं, या अपनी मुख्य health problem लिखें / Medical Report की साफ photo या PDF भेजें। 🌸'
+      }
+    } else if (isReportShared && !hasBookingReply) {
       const reportReplyHindi =
         'आपने जो हमारे साथ अपनी Report / details साझा की है, उसके लिए बहुत-बहुत धन्यवाद! 🙏\n' +
         '---\n' +
@@ -677,6 +822,8 @@ export async function dispatchInboundToAiReply(
         'Could you please share — what specific guidance or questions do you have regarding this report, or what main symptoms are you experiencing? 🌸'
 
       if (
+        imageReportStatus === 'verified_report' ||
+        inboundContentType === 'document' ||
         userMsg.includes('[Patient sent a report') ||
         userMsg.includes('[Photo / Report') ||
         userMsg.includes('[Document / Report') ||
@@ -791,51 +938,27 @@ export async function dispatchInboundToAiReply(
     replyText = replyText.replace(/Ab main aapka appointment isi information ke saath book kar rahi hoon\.\s*Aapki booking successful hone ke baad,?\s*aapko confirmation detail mil jayegi\.\s*Ab thoda intezaar kijiye!?/gi, '')
     replyText = replyText.replace(/Ab thoda intezaar kijiye!?/gi, '')
 
-    // Post-booking receipt: Ensure senior doctors team details share, emotional health connection, and fees details are presented politely as separate, short messages
+    // Post-booking receipt formatting:
+    // Keep post-booking WhatsApp output crisp, non-repetitive, and readable (max 2 clean bubbles):
+    // Bubble 1 = Congrats + Structured Receipt Card
+    // Bubble 2 = Concise 5 Senior Doctors + Payment Policy + Upcoming Confirmation Call
     const isClinicVisit =
       effectiveBooking?.consultation_type === 'clinic_visit' ||
       replyText.toLowerCase().includes('clinic visit') ||
       replyText.includes('क्लिनिक') ||
       replyText.includes('Clinic')
 
-    const emotionalFeesHindi = isClinicVisit
-      ? 'आपकी details हमारी 5 Senior Doctors की टीम के साथ share कर दी गई हैं। 🙏\n' +
-        '---\n' +
-        'Clinic Visit के लिए आपको अभी online कोई भी payment नहीं करनी है! जब आप Clinic आएंगे, तब अपनी consultation fee सीधे Clinic counter पर ही देनी होगी। ✨\n' +
-        '---\n' +
-        'Clinic पर हमारे Senior Doctors आपकी Nadi Parikshan (नाड़ी जांच) करके problem को root cause से समझेंगे। साथ ही हमारी 5 Doctors की टीम पहले ही आपका case अच्छे से check कर लेगी ताकि आपका कोई doubt न रहे।\n' +
-        '---\n' +
-        'हमारी Senior Gynocci टीम जल्द ही आपसे call पर बात करके आपके Clinic Visit की पूरी तैयारी confirm कर देगी। 🙏'
-      : 'आपकी details हमारी 5 Senior Doctors की टीम के साथ share कर दी गई हैं। 🙏\n' +
-        '---\n' +
-        'हमारी Doctors टीम आपकी chat और Reports को अच्छे से check कर रही है ताकि Doctor से मिलते समय आपका कोई भी doubt न रहे और आप आराम से पूरी बात समझ सकें।\n' +
-        '---\n' +
-        'हमारी Doctor Consultation बिल्कुल Free है! ✨ आप सिर्फ ₹499 में One-time Registration करवाकर Lifetime Free Consultation offer ले सकते हैं — यानी जब तक आपका treatment हमारे साथ चलेगा, Doctor से आपकी सभी consultations और follow-ups बिल्कुल Free रहेंगे। 🌸\n' +
-        '---\n' +
-        'फीस से ज्यादा ज़रूरी आपकी health है — problem के बढ़ने से पहले, time रहते इसे जड़ (root cause) से ठीक करना हमारी पहली priority है।\n' +
-        '---\n' +
-        'Registration के payment के लिए हमारी Senior Gynocci टीम जल्द ही आपसे contact करके official Payment QR Code / Link भेज देगी और पूरा process समझा देगी। 🙏'
+    const compactPostBookingHindi = isClinicVisit
+      ? 'आपकी details हमारी 5 Senior Doctors की टीम के साथ share कर दी गई हैं — Clinic पर हमारे Doctors आपकी Nadi Parikshan करके problem को root cause से समझेंगे। 🙏\n\n' +
+        'Clinic Visit के लिए आपको अभी online कोई भी payment नहीं करनी है (fee सीधे Clinic counter पर देनी होगी)। हमारी Senior टीम जल्द ही आपसे call पर बात करके आपका Clinic Visit confirm कर देगी। ✨'
+      : 'आपकी details हमारी 5 Senior Doctors की टीम के साथ share कर दी गई हैं — हमारी Doctors टीम आपकी chat और Reports अच्छे से check कर रही है ताकि consultation में आपका कोई doubt न रहे। 🙏\n\n' +
+        'हमारी Doctor Consultation बिल्कुल Free है — आप सिर्फ ₹499 में One-time Registration करवाकर Lifetime Free Consultation ले सकते हैं। हमारी Senior टीम जल्द ही आपसे संपर्क करके official Payment QR Code / Link साझा कर देगी। ✨'
 
-    const emotionalFeesEnglish = isClinicVisit
-      ? 'Your details have been shared with our Panel of 5 Senior Doctors. 🙏\n' +
-        '---\nFor your Clinic Visit, you DO NOT need to make any online payment right now! Your consultation fees will be paid directly at the clinic counter upon your arrival. ✨\n' +
-        '---\nDuring your in-person visit, our senior doctors will perform an in-depth Nadi Parikshan (Pulse Examination) to understand and address the root cause of your concern.\n' +
-        '---\nOur senior Gynocci team will connect with you shortly to coordinate your clinic appointment.'
-      : 'Your details have been shared with our Panel of 5 Senior Doctors. 🙏\n' +
-        '---\nOur medical board is thoroughly reviewing your case history so that during your 45-minute consultation, every doubt is completely resolved without any rush!\n' +
-        '---\nDoctor consultation at Gynocci is completely FREE! ✨ With a simple one-time registration of just ₹499, you unlock our Lifetime Free Consultation offer — meaning all your doctor consultations and follow-ups remain 100% free for as long as your treatment continues with us. 🌸\n' +
-        '---\nYour health matters far more than anything else — addressing and resolving the root cause in time is our highest priority.\n' +
-        '---\nOur senior Gynocci team will connect with you shortly to share the registration payment details (QR Code / Link) and explain the consultation process. 🙏'
-
-    // Replace old long paragraphs with crisp, separated WhatsApp bubbles
-    replyText = replyText.replace(
-      /आपकी डिटेल्स हमारी (?:5 )?सीनियर डॉक्टर्स (?:की विशेषज्ञ पैनल )?टीम के साथ शेयर कर दी गई हैं।[\s\S]*?(?:प्रक्रिया समझा देगी।?\s*(?:✨|🙏)?|तैयारी सुनिश्चित करेगी।?\s*(?:✨|🙏)?)/gi,
-      emotionalFeesHindi,
-    )
-    replyText = replyText.replace(
-      /आपकी समस्या हमारे लिए अत्यंत महत्वपूर्ण है। आपकी समस्या को जड़ से ठीक करना हमारी पहली प्राथमिकता है। हमारी सीनियर एक्सपर्ट टीम आपसे आगे की जानकारी और परामर्श के लिए जल्द ही संपर्क करेगी। ✨/g,
-      emotionalFeesHindi,
-    )
+    const compactPostBookingEnglish = isClinicVisit
+      ? 'Your details have been shared with our Panel of 5 Senior Doctors — during your Clinic Visit, our doctors will perform Nadi Parikshan to understand the root cause. 🙏\n\n' +
+        'You do not need to pay anything online right now (consultation fees are paid directly at the clinic counter). Our senior team will call you shortly to confirm your visit. ✨'
+      : 'Your details have been shared with our Panel of 5 Senior Doctors — our medical board is reviewing your case history so every question is resolved during your 45-minute consultation. 🙏\n\n' +
+        'Doctor consultation is completely FREE — a one-time registration of just ₹499 unlocks our Lifetime Free Consultation benefit. Our senior team will contact you shortly with the official Payment QR / Link. ✨'
 
     // Replace any legacy ₹1000 / ₹500 fee mentions with the clean new message
     replyText = replyText.replace(
@@ -844,7 +967,7 @@ export async function dispatchInboundToAiReply(
     )
     replyText = replyText.replace(
       /Our\s*regular\s*consultation\s*fee\s*is\s*₹?\s*1[,\s]?000[^\n]*?registration\s*fee\s*is\s*₹?\s*500[^\n]*/gi,
-      'Doctor consultation at Gynocci is completely FREE! With a one-time registration of just ₹499, you unlock our Lifetime Free Consultation offer as long as your treatment continues with us. ✨',
+      'Doctor consultation at Gynocci is completely FREE! With a one-time registration of just ₹499, you unlock our Lifetime Free Consultation benefit as long as your treatment continues with us. ✨',
     )
     replyText = replyText.replace(
       /(?:हमारी\s*)?कंपनी\s*ने\s*एक\s*स्पेशल\s*ऑफर\s*चलाया\s*है\s*जिसमें\s*आपको\s*सिर्फ\s*₹?499/gi,
@@ -933,19 +1056,45 @@ export async function dispatchInboundToAiReply(
       replyText = formatTuesdayClosedMessage(locationForTuesdayCheck, targetLanguage, userMsg)
     }
 
-    if (
-      (replyText.includes('Booking ID:') || replyText.includes('📋 Booking ID') || replyText.includes('सफलतापूर्वक दर्ज')) &&
-      !replyText.includes('₹499') &&
-      !replyText.includes('499') &&
-      !replyText.includes('क्लिनिक काउंटर') &&
-      !replyText.includes('clinic counter')
-    ) {
-      if (isEnglish) {
-        replyText += '\n---\n' + emotionalFeesEnglish
-      } else if (targetLanguage && !targetLanguage.isDefaultHindi && targetLanguage.code !== 'hi') {
-        // Handled naturally in target regional language via system prompt instructions
-      } else {
-        replyText += '\n---\n' + emotionalFeesHindi
+    const isBookingResponse =
+      !tuesdayBlockedCity &&
+      (replyText.includes('Booking ID:') ||
+        replyText.includes('📋 Booking ID') ||
+        replyText.includes('सफलतापूर्वक दर्ज'))
+
+    if (isBookingResponse) {
+      // Strip chatty preamble like 'आपका नाम "..." है। अब मैं आपकी बुकिंग कर रही हूँ।' before Congrats/Booking card
+      const congratsMatch = replyText.match(/(🎉[\s\S]*)/)
+      if (congratsMatch && congratsMatch[1]) {
+        replyText = congratsMatch[1].trim()
+      }
+
+      // Consolidate Bubble 1 (congrats + structured receipt) and replace verbose trailing paragraphs
+      // with ONE clean Bubble 2 (prevents 8-9 WhatsApp flood bubbles and duplicate fee messages).
+      const isDefaultHindiOrEnglish =
+        isEnglish || !targetLanguage || targetLanguage.isDefaultHindi || targetLanguage.code === 'hi'
+
+      if (isDefaultHindiOrEnglish) {
+        // Cut right after the last receipt line (preferring स्वास्थ्य समस्या / Health Concern first,
+        // and only falling back to Preferred Date & Time if the health concern line is absent)
+        const receiptEndMatch =
+          replyText.match(/([\s\S]*🩺\s*(?:स्वास्थ्य समस्या|Health Concern)[^\n]*)/i) ||
+          replyText.match(/([\s\S]*🗓️\s*Preferred Date & Time[^\n]*)/i)
+        if (receiptEndMatch && receiptEndMatch[1]) {
+          // Keep Receipt Header + Card intact as a single crisp bubble (strip internal --- splits inside receipt)
+          const receiptBubble = receiptEndMatch[1]
+            .replace(/\s*\r?\n\s*(?:---+|===+)\s*\r?\n\s*/g, '\n\n')
+            .trim()
+          const followUpBubble = isEnglish ? compactPostBookingEnglish : compactPostBookingHindi
+          replyText = `${receiptBubble}\n---\n${followUpBubble}`
+        } else if (
+          !replyText.includes('₹499') &&
+          !replyText.includes('499') &&
+          !replyText.includes('क्लिनिक काउंटर') &&
+          !replyText.toLowerCase().includes('clinic counter')
+        ) {
+          replyText += '\n---\n' + (isEnglish ? compactPostBookingEnglish : compactPostBookingHindi)
+        }
       }
     }
 
@@ -1029,8 +1178,9 @@ export async function dispatchInboundToAiReply(
     if (claimed !== true) return // lost the per-conversation cap race
 
     // Split large replies into short, bite-sized messages ("tukde")
-    // for natural, easy-to-read WhatsApp chatting.
-    const chunks = splitIntoWhatsAppChunks(replyText, 8)
+    // and deduplicate identical/near-identical chunks so patients never receive duplicates.
+    const rawChunks = splitIntoWhatsAppChunks(replyText, isBookingResponse ? 3 : 5)
+    const chunks = deduplicateMessageChunks(rawChunks)
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i]
       if (i > 0) {
@@ -1223,10 +1373,78 @@ export async function getNextBookingQueryId(
   }
 }
 
+/** Returns true if a field value looks like an unfilled template placeholder. */
+export function isPlaceholderValue(value?: string | null): boolean {
+  if (!value || !value.trim()) return true
+  const s = value.trim().toLowerCase()
+  return (
+    s.includes('[') ||
+    s.includes(']') ||
+    s.includes('yahan') ||
+    s.includes('आपने पहले बताया') ||
+    s.includes('समस्या आसान') ||
+    s.includes('aapne pehle bataya') ||
+    s.includes('unknown') ||
+    s.includes('not specified') ||
+    s === 'naam' ||
+    s === 'patient' ||
+    s === 'शहर'
+  )
+}
+
 /**
- * Normalizes relative conversational dates like "aaj", "kal", "parso" into real calendar dates in IST.
+ * Reconciles the user's explicit weekday request (e.g. "budhwar ko book kr do" = Wednesday)
+ * with the model's extracted preferred_date so an LLM day-of-week miscalculation
+ * (e.g. picking a Tuesday date for a Wednesday request) is automatically corrected in IST.
  */
-export function normalizePreferredDate(inputDate?: string | null): string {
+export function reconcileRequestedWeekdayDate(
+  messages: { role: string; content: string }[],
+  rawPreferredDate?: string | null,
+  referenceNow?: Date,
+): string | null {
+  for (let i = messages.length - 1, checked = 0; i >= 0 && checked < 3; i--) {
+    if (messages[i].role !== 'user') continue
+    checked++
+    const text = messages[i].content.trim()
+    // Only apply weekday reconciliation when the user requested a weekday name
+    // without also naming an explicit numeric/month calendar date.
+    if (parseExplicitNumericOrMonthDateIST(text, referenceNow)) continue
+
+    const reqWeekday = extractWeekdayFromText(text)
+    if (!reqWeekday) continue
+
+    const parsedBooked = parseCalendarDateIST(rawPreferredDate, referenceNow)
+    if (!parsedBooked || parsedBooked.getDay() !== reqWeekday.dayIndex) {
+      const expected = resolveUpcomingWeekdayIST(
+        reqWeekday.dayIndex,
+        referenceNow,
+        reqWeekday.explicitNextWeek,
+      )
+      return formatISTDateWithWeekday(expected)
+    }
+    return null
+  }
+  return null
+}
+
+/** Deduplicates identical or near-identical outbound WhatsApp chunks while preserving order. */
+function deduplicateMessageChunks(chunks: string[]): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const chunk of chunks) {
+    const key = chunk.trim().toLowerCase().replace(/\s+/g, ' ')
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    out.push(chunk)
+  }
+  return out
+}
+
+/**
+ * Normalizes relative conversational dates like "aaj", "kal", "parso", "budhwar"
+ * into real calendar dates with weekday names in IST.
+ */
+export function normalizePreferredDate(inputDate?: string | null, referenceNow?: Date): string {
   if (!inputDate || !inputDate.trim()) return ''
   let trimmed = inputDate.trim()
 
@@ -1264,7 +1482,7 @@ export function normalizePreferredDate(inputDate?: string | null): string {
   const lower = trimmed.toLowerCase()
 
   // Asia/Kolkata date
-  const now = new Date()
+  const now = referenceNow || new Date()
   const formatter = new Intl.DateTimeFormat('en-US', {
     timeZone: 'Asia/Kolkata',
     year: 'numeric',
@@ -1306,6 +1524,11 @@ export function normalizePreferredDate(inputDate?: string | null): string {
     return `${formatDate(parso)} - Parso`
   }
 
+  if (/\bnarso\b|\bnarson\b/i.test(lower) || /नरसों/.test(trimmed)) {
+    const narso = new Date(todayIST)
+    narso.setDate(narso.getDate() + 3)
+    return formatDate(narso)
+  }
   if (/\bparso\b/i.test(lower) || /परसों/.test(trimmed)) {
     const parso = new Date(todayIST)
     parso.setDate(parso.getDate() + 2)
@@ -1318,6 +1541,14 @@ export function normalizePreferredDate(inputDate?: string | null): string {
   }
   if (/\baaj\b/i.test(lower) || /आज/.test(trimmed)) {
     return formatDate(todayIST)
+  }
+
+  // If no explicit numeric/month date is present, resolve weekday names like "budhwar" / "wednesday"
+  if (!parseExplicitNumericOrMonthDateIST(trimmed, now)) {
+    const parsedWeekday = parseCalendarDateIST(trimmed, now)
+    if (parsedWeekday) {
+      return formatDate(parsedWeekday)
+    }
   }
 
   // Remove any legacy trailing Hindi or conversational tags like " - Aaj", " - Kal"

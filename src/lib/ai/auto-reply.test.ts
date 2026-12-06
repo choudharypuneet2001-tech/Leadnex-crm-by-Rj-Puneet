@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   engineSendText: vi.fn(),
   loadAccountMetaCredentials: vi.fn(),
   sendTypingIndicator: vi.fn(),
+  classifyInboundImageReport: vi.fn(),
   state: {
     conv: null as Record<string, unknown> | null,
     autoResponders: [] as { id: string }[],
@@ -23,6 +24,7 @@ vi.mock('./config', () => ({ loadAiConfig: h.loadAiConfig }))
 vi.mock('./context', () => ({ buildConversationContext: h.buildConversationContext }))
 vi.mock('./knowledge', () => ({ retrieveKnowledge: h.retrieveKnowledge }))
 vi.mock('./generate', () => ({ generateReply: h.generateReply }))
+vi.mock('./vision', () => ({ classifyInboundImageReport: h.classifyInboundImageReport }))
 vi.mock('@/lib/flows/meta-send', () => ({
   engineSendText: h.engineSendText,
   loadAccountMetaCredentials: h.loadAccountMetaCredentials,
@@ -121,6 +123,7 @@ import {
   dispatchInboundToAiReply,
   getNextBookingQueryId,
   normalizePreferredDate,
+  reconcileRequestedWeekdayDate,
   extractCityFromMessages,
   extractNameFromMessages,
   extractAgeFromMessages,
@@ -172,6 +175,11 @@ beforeEach(() => {
     accessToken: 'tok',
   })
   h.sendTypingIndicator.mockResolvedValue(undefined)
+  h.classifyInboundImageReport.mockResolvedValue({
+    evaluated: false,
+    isMedicalReport: false,
+    category: 'unknown',
+  })
 })
 
 describe('dispatchInboundToAiReply — eligibility gates', () => {
@@ -802,5 +810,138 @@ describe('Conversation history extraction helpers', () => {
     expect(prompt).toContain('STRICT TUESDAY CLINIC CLOSURE RULE')
     expect(prompt).toContain('Kolkata, Amritsar, Delhi, Rewari, Ludhiana, Patna, Ranchi, Lucknow')
     expect(prompt).toContain('Hisar** and **Jaipur')
+  })
+
+  it('reconciles patient weekday request like Budhwar when model hallucinates Tuesday date', () => {
+    const sundayIST = new Date('2026-12-06T12:00:00+05:30')
+    const corrected = reconcileRequestedWeekdayDate(
+      [{ role: 'user', content: 'budhwar ko book kr do Patna clinic me' }],
+      '8 December 2026', // Tuesday (wrong!)
+      sundayIST,
+    )
+    expect(corrected).toBe('9 December 2026 (Wednesday)')
+  })
+
+  it('consolidates post-booking confirmation into at most 2 clean bubbles without duplicates or [आपने पहले बताया था] leak', async () => {
+    h.engineSendText.mockClear()
+    h.state.conv = { assigned_agent_id: null, ai_autoreply_disabled: false, ai_reply_count: 0 }
+    h.loadAiConfig.mockResolvedValue(aiConfig({ autoReplyEnabled: true, systemPrompt: null }))
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'Patna se hu, pcod problem hai, Gulshan 40, budhwar ko clinic visit book kr do' },
+    ])
+    h.retrieveKnowledge.mockResolvedValue([])
+    h.generateReply.mockResolvedValue({
+      text:
+        'आपका नाम "Gulshan" और उम्र "40" है। अब मैं आपके अपॉइंटमेंट की बुकिंग कर रही हूँ।\n\n' +
+        '🎉 बधाई हो Gulshan जी! आपकी Booking सफलतापूर्वक दर्ज कर ली गई है। 🙏\n---\n' +
+        '📋 Booking ID: #GYN-001\n👤 Patient Name: Gulshan\n🎂 Age: 40\n📍 City: Patna\n🏥 Consultation Type: Clinic Visit - (Patna Clinic)\n🗓️ Preferred Date & Time: 6 दिसंबर 2026, सुबह 11:00 बजे\n🩺 स्वास्थ्य समस्या: [आपने पहले बताया था]\n---\n' +
+        'आपकी डिटेल्स हमारी 5 Senior Doctors की टीम के साथ शेयर कर दी गई हैं। 🙏\n---\n' +
+        'Clinic Visit के लिए आपको अभी online कोई भी payment नहीं करनी है! सीधे Clinic counter पर ही देनी होगी। ✨\n---\n' +
+        'Clinic पर हमारे Senior Doctors आपकी Nadi Parikshan करेंगे।\n---\n' +
+        'हमारी Senior Gynocci टीम जल्द ही आपसे call पर बात करेगी। 🙏',
+      handoff: false,
+      usage: null,
+      contactUpdate: null,
+      bookingConfirmed: {
+        booking_query_id: '#GYN-001',
+        patient_name: 'Gulshan',
+        city: 'Patna',
+        age: '40',
+        preferred_date: '9 December 2026',
+        preferred_time: '11:00 AM',
+        health_concern: '[आपने पहले बताया था]',
+        consultation_type: 'clinic_visit',
+        clinic_location: 'Patna',
+      },
+    })
+
+    await dispatchInboundToAiReply(ARGS)
+
+    expect(h.engineSendText).toHaveBeenCalled()
+    expect(h.engineSendText.mock.calls.length).toBeLessThanOrEqual(2)
+    const allSent = h.engineSendText.mock.calls.map((c) => c[0].text).join('\n')
+    expect(allSent).not.toContain('[आपने पहले बताया था]')
+    expect(allSent).not.toContain('बुकिंग कर रही हूँ')
+    expect(allSent).toContain('PCOD')
+    expect(allSent).toContain('5 Senior Doctors')
+    expect(allSent).toContain('Clinic counter')
+  })
+
+  it('does NOT send medical report thank-you for personal/non-medical photos or videos', async () => {
+    // 1. Personal photo classified as non-medical by Vision
+    h.engineSendText.mockClear()
+    h.state.conv = { assigned_agent_id: null, ai_autoreply_disabled: false, ai_reply_count: 0 }
+    h.loadAiConfig.mockResolvedValue(aiConfig({ autoReplyEnabled: true, systemPrompt: null }))
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: '[Patient sent a photo / image]' },
+    ])
+    h.classifyInboundImageReport.mockResolvedValue({
+      evaluated: true,
+      isMedicalReport: false,
+      category: 'personal_photo',
+      briefDescription: 'woman portrait photo',
+    })
+    h.generateReply.mockResolvedValue({
+      text: 'Ok',
+      handoff: false,
+      usage: null,
+      contactUpdate: null,
+      bookingConfirmed: null,
+    })
+
+    await dispatchInboundToAiReply({
+      ...ARGS,
+      inboundContentType: 'image',
+      inboundMediaUrl: 'https://example.com/selfie.jpg',
+    })
+
+    const photoReply = h.engineSendText.mock.calls.map((c) => c[0].text).join(' ')
+    expect(photoReply).not.toContain('अपनी Report / details साझा की है')
+    expect(photoReply).toContain('Medical Report नहीं लग रही है')
+
+    // 2. Video attachment
+    h.engineSendText.mockClear()
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: '[Patient sent a video]' },
+    ])
+    await dispatchInboundToAiReply({
+      ...ARGS,
+      inboundContentType: 'video',
+      inboundMediaUrl: 'https://example.com/clip.mp4',
+    })
+    const videoReply = h.engineSendText.mock.calls.map((c) => c[0].text).join(' ')
+    expect(videoReply).not.toContain('अपनी Report / details साझा की है')
+    expect(videoReply).toContain('video मिला है')
+  })
+
+  it('sends medical report acknowledgment when Vision verifies image is a real medical report', async () => {
+    h.engineSendText.mockClear()
+    h.state.conv = { assigned_agent_id: null, ai_autoreply_disabled: false, ai_reply_count: 0 }
+    h.loadAiConfig.mockResolvedValue(aiConfig({ autoReplyEnabled: true, systemPrompt: null }))
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: '[Patient sent a photo / image]' },
+    ])
+    h.classifyInboundImageReport.mockResolvedValue({
+      evaluated: true,
+      isMedicalReport: true,
+      category: 'medical_report',
+      briefDescription: 'pelvic ultrasound scan report',
+    })
+    h.generateReply.mockResolvedValue({
+      text: 'Ok',
+      handoff: false,
+      usage: null,
+      contactUpdate: null,
+      bookingConfirmed: null,
+    })
+
+    await dispatchInboundToAiReply({
+      ...ARGS,
+      inboundContentType: 'image',
+      inboundMediaUrl: 'https://example.com/usg-report.jpg',
+    })
+
+    const reportReply = h.engineSendText.mock.calls.map((c) => c[0].text).join(' ')
+    expect(reportReply).toContain('आपने जो हमारे साथ अपनी Report / details साझा की है')
   })
 })

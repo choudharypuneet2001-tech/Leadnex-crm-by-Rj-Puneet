@@ -9,6 +9,8 @@ import {
   isTuesdayClosedCity,
   isDateOnTuesday,
   formatTuesdayClosedMessage,
+  parseCalendarDateIST,
+  formatISTDateWithWeekday,
 } from './clinics'
 
 describe('clinics directory and formatting', () => {
@@ -133,5 +135,17 @@ describe('clinics directory and formatting', () => {
     expect(allList).toContain('नई दिल्ली (New Delhi')
     expect(allList).toContain('लखनऊ (Lucknow')
     expect(allList).toContain('रेवाड़ी (Rewari')
+  })
+
+  it('resolves Hindi and English weekdays like Budhwar accurately in IST', () => {
+    // Sunday 6 Dec 2026 IST -> Budhwar (Wednesday) MUST be 9 Dec 2026, never Tuesday 8 Dec
+    const sundayIST = new Date('2026-12-06T12:00:00+05:30')
+    const budhwar = parseCalendarDateIST('budhwar ko book kr do', sundayIST)
+    expect(budhwar).not.toBeNull()
+    expect(formatISTDateWithWeekday(budhwar!)).toBe('9 December 2026 (Wednesday)')
+    expect(isDateOnTuesday('budhwar', sundayIST)).toBe(false)
+    expect(isDateOnTuesday('बुधवार', sundayIST)).toBe(false)
+    expect(isDateOnTuesday('mangalvar', sundayIST)).toBe(true)
+    expect(isDateOnTuesday('सोमवार', sundayIST)).toBe(false)
   })
 })

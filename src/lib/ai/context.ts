@@ -29,7 +29,7 @@ export async function buildConversationContext(
     .eq('conversation_id', conversationId)
 
   if (typeof query.in === 'function') {
-    query = query.in('content_type', ['text', 'image', 'document', 'interactive'])
+    query = query.in('content_type', ['text', 'image', 'document', 'video', 'interactive'])
   }
   query = query.order('created_at', { ascending: false }).limit(limit)
 
@@ -46,6 +46,8 @@ export async function buildConversationContext(
           text = '[Patient sent a report photo / image]'
         } else if (m.content_type === 'document') {
           text = '[Patient sent a report document / PDF]'
+        } else if (m.content_type === 'video') {
+          text = '[Patient sent a video]'
         }
       }
       return {
