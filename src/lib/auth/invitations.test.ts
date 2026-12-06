@@ -79,6 +79,14 @@ describe("inviteUrl", () => {
     // function must NOT percent-encode them.
     expect(inviteUrl("a-b_c", "https://x")).toBe("https://x/join/a-b_c");
   });
+
+  it("prepends https:// when baseUrl omits the scheme", () => {
+    expect(
+      inviteUrl("abc", "leadnex-crm-by-rj-puneet-production.up.railway.app"),
+    ).toBe(
+      "https://leadnex-crm-by-rj-puneet-production.up.railway.app/join/abc",
+    );
+  });
 });
 
 describe("clampExpiryDays", () => {

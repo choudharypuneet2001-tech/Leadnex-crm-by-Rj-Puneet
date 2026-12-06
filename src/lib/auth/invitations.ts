@@ -67,9 +67,19 @@ export function hashInviteToken(token: string): string {
  * one anyway (so callers can pass `NEXT_PUBLIC_APP_URL` verbatim
  * without sweating slash hygiene).
  */
+export function normalizeSiteUrl(baseUrl: string): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, "");
+  if (!trimmed || /^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  const scheme = /^(localhost|127\.0\.0\.1)(:|\/|$)/i.test(trimmed)
+    ? "http://"
+    : "https://";
+  return `${scheme}${trimmed}`;
+}
+
 export function inviteUrl(token: string, baseUrl: string): string {
-  const trimmed = baseUrl.replace(/\/+$/, "");
-  return `${trimmed}/join/${token}`;
+  return `${normalizeSiteUrl(baseUrl)}/join/${token}`;
 }
 
 /**

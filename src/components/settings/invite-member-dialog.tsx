@@ -122,8 +122,15 @@ export function InviteMemberDialog({
       let resolvedUrl = data.url;
       try {
         if (typeof window !== 'undefined' && window.location?.origin) {
-          const parsed = new URL(data.url, window.location.origin);
-          resolvedUrl = `${window.location.origin}${parsed.pathname}`;
+          const normalizedDataUrl = /^https?:\/\//i.test(data.url)
+            ? data.url
+            : data.url.startsWith('/')
+              ? data.url
+              : `https://${data.url}`;
+          const parsed = new URL(normalizedDataUrl, window.location.origin);
+          const joinIdx = parsed.pathname.indexOf('/join/');
+          const cleanPath = joinIdx >= 0 ? parsed.pathname.slice(joinIdx) : parsed.pathname;
+          resolvedUrl = `${window.location.origin}${cleanPath}`;
         }
       } catch {
         resolvedUrl = data.url;

@@ -25,6 +25,7 @@ import {
   generateInviteToken,
   inviteExpiresAt,
   inviteUrl,
+  normalizeSiteUrl,
 } from "@/lib/auth/invitations";
 import { isAccountRole } from "@/lib/auth/roles";
 import {
@@ -94,7 +95,7 @@ function isHostAllowed(
 function getBaseUrl(request: Request): string {
   const explicit = process.env.NEXT_PUBLIC_SITE_URL?.trim();
   if (explicit && !explicit.includes("example.com") && !explicit.includes("wacrm.tech")) {
-    return explicit.replace(/\/+$/, "");
+    return normalizeSiteUrl(explicit);
   }
 
   const allowList = parseAllowedHosts();
@@ -120,7 +121,7 @@ function getBaseUrl(request: Request): string {
 
   // Fallback to explicit if defined or production Vercel domain
   if (explicit) {
-    return explicit.replace(/\/+$/, "");
+    return normalizeSiteUrl(explicit);
   }
 
   return "https://leadnex-crm-by-rj-puneet.vercel.app";
