@@ -13,6 +13,7 @@ const MAX_ROWS_GUARD = 50000;
  * then fetching all remaining 1000-row pages in parallel (saves multiple sequential roundtrips).
  */
 async function fetchAllParallel<T = Record<string, unknown>>(
+  label: string,
   buildPageQuery: (
     from: number,
     to: number,
@@ -20,7 +21,11 @@ async function fetchAllParallel<T = Record<string, unknown>>(
   ) => PromiseLike<{ data: T[] | null; count?: number | null; error: unknown }>
 ): Promise<T[]> {
   const firstPage = await buildPageQuery(0, PAGE_SIZE - 1, true);
-  if (firstPage.error || !firstPage.data || firstPage.data.length === 0) {
+  if (firstPage.error) {
+    console.error(`[analytics API] ${label} query failed:`, firstPage.error);
+    throw new Error(`Analytics ${label} query failed`);
+  }
+  if (!firstPage.data || firstPage.data.length === 0) {
     return [];
   }
 
@@ -95,11 +100,11 @@ export async function GET(request: Request) {
     const accountId = ctx.accountId;
 
     const [contactsData, bookingsData, convData, tagsData, notesData, contactTagsData] = await Promise.all([
-      fetchAllParallel((rangeFrom, rangeTo, withCount) => {
+      fetchAllParallel('contacts', (rangeFrom, rangeTo, withCount) => {
         let q = adminDb
           .from('contacts')
           .select(
-            'id, name, phone, city, ad_name, ad_id, ad_body, created_at, custom_fields',
+            'id, name, phone, city, ad_name, ad_id, ad_body, created_at',
             withCount ? { count: 'exact' } : undefined,
           )
           .order('created_at', { ascending: false })
@@ -107,11 +112,11 @@ export async function GET(request: Request) {
         if (accountId) q = q.eq('account_id', accountId);
         return q;
       }),
-      fetchAllParallel((rangeFrom, rangeTo, withCount) => {
+      fetchAllParallel('bookings', (rangeFrom, rangeTo, withCount) => {
         let q = adminDb
           .from('bookings')
           .select(
-            'id, contact_id, conversation_id, booking_query_id, patient_name, phone, city, ad_name, ad_id, health_concern, status, website_status, consultation_type, clinic_location, notes, created_at',
+            'id, contact_id, conversation_id, booking_query_id, patient_name, phone, city, ad_name, ad_id, health_concern, status, consultation_type, clinic_location, notes, created_at',
             withCount ? { count: 'exact' } : undefined,
           )
           .order('created_at', { ascending: false })
@@ -119,7 +124,7 @@ export async function GET(request: Request) {
         if (accountId) q = q.eq('account_id', accountId);
         return q;
       }),
-      fetchAllParallel((rangeFrom, rangeTo, withCount) => {
+      fetchAllParallel('conversations', (rangeFrom, rangeTo, withCount) => {
         let q = adminDb
           .from('conversations')
           .select(
@@ -131,7 +136,7 @@ export async function GET(request: Request) {
         if (accountId) q = q.eq('account_id', accountId);
         return q;
       }),
-      fetchAllParallel((rangeFrom, rangeTo, withCount) => {
+      fetchAllParallel('tags', (rangeFrom, rangeTo, withCount) => {
         let q = adminDb
           .from('tags')
           .select('id, name, color, user_id, account_id, created_at', withCount ? { count: 'exact' } : undefined)
@@ -140,7 +145,7 @@ export async function GET(request: Request) {
         if (accountId) q = q.eq('account_id', accountId);
         return q;
       }),
-      fetchAllParallel((rangeFrom, rangeTo, withCount) => {
+      fetchAllParallel('contact_notes', (rangeFrom, rangeTo, withCount) => {
         let q = adminDb
           .from('contact_notes')
           .select('id, contact_id, note_text, created_at', withCount ? { count: 'exact' } : undefined)
@@ -149,7 +154,7 @@ export async function GET(request: Request) {
         if (accountId) q = q.eq('account_id', accountId);
         return q;
       }),
-      fetchAllParallel<{ contact_id: string; tag_id: string }>((rangeFrom, rangeTo, withCount) => {
+      fetchAllParallel<{ contact_id: string; tag_id: string }>('contact_tags', (rangeFrom, rangeTo, withCount) => {
         if (accountId) {
           return adminDb
             .from('contact_tags')
