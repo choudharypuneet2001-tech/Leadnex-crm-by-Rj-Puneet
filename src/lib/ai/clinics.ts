@@ -526,6 +526,41 @@ export function formatISTDateWithWeekday(d: Date): string {
 }
 
 /**
+ * Finds any "<day> <month> [year] (<weekday>)" mentions in text and fixes any
+ * LLM-hallucinated weekday (e.g. "8 December 2026 (शुक्रवार)") to match the
+ * true IST calendar day (e.g. "8 December 2026 (Tuesday)").
+ */
+export function fixExplicitDateWeekdaysIST(text: string, referenceNow?: Date): string {
+  if (!text) return text
+  const monthNamesRegex = Object.keys(MONTH_INDEX_MAP).join('|')
+  const hindiDigits = ['०', '१', '२', '३', '४', '५', '६', '७', '८', '९']
+  const toAsciiDigits = (s: string) => s.replace(/[०-९]/g, (c) => String(hindiDigits.indexOf(c)))
+
+  const todayIST = getTodayIST(referenceNow)
+  const dateWithParenDayRegex = new RegExp(
+    `([\\d०-९]{1,2})(?:st|nd|rd|th)?\\s+(${monthNamesRegex})(?:[\\s,]+([\\d०-९]{4}))?\\s*\\(([^)\\n]{2,35})\\)`,
+    'gi',
+  )
+
+  return text.replace(dateWithParenDayRegex, (full, rawDay, rawMonth, rawYear, rawParen) => {
+    const isDayMention =
+      WEEKDAY_PATTERNS.some((w) => w.patterns.some((p) => p.test(rawParen))) ||
+      /(?:var|war|day|वार)/i.test(rawParen)
+    if (!isDayMention) return full
+
+    const d = parseInt(toAsciiDigits(rawDay), 10)
+    const m = MONTH_INDEX_MAP[rawMonth.toLowerCase()]
+    const y = rawYear ? parseInt(toAsciiDigits(rawYear), 10) : todayIST.getFullYear()
+    if (m === undefined || Number.isNaN(d) || Number.isNaN(y)) return full
+
+    const dt = new Date(y, m, d)
+    if (isNaN(dt.getTime()) || dt.getMonth() !== m) return full
+
+    return formatISTDateWithWeekday(dt)
+  })
+}
+
+/**
  * Extracts a weekday index (0=Sun..6=Sat) from Hindi, Hinglish, or English text.
  * Returns null if no weekday is mentioned or multiple conflicting weekdays exist.
  */

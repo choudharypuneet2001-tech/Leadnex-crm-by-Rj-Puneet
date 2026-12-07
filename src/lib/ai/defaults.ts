@@ -463,8 +463,8 @@ export function buildSystemPrompt(args: {
         `  - Preferred Date & Time: ${existingBooking.preferred_date || 'N/A'}${existingBooking.preferred_time ? `, ${existingBooking.preferred_time}` : ''}\n` +
         `  - Health Concern: ${existingBooking.health_concern || 'N/A'}\n` +
         `• STRICT MANDATORY RULES WHEN PATIENT IS ALREADY BOOKED:\n` +
-        `  1. DO NOT ask them to book an appointment again! NEVER say "appointment book karwa doon?", NEVER re-ask Name, Age, Phone, or City, and NEVER generate a duplicate booking!\n` +
-        `  2. Answer their general queries warmly and reassure them that their booking (${existingBooking.booking_query_id || ''}) is already confirmed and our Senior team will connect shortly.\n` +
+        `  1. DO NOT ask them to book an appointment again! NEVER say "appointment book karwa doon?", NEVER re-ask Name, Age, Phone, or City, NEVER say "aapki booking pehle se confirm hai / change karwana ho to batayein" unprompted, and NEVER generate a duplicate booking!\n` +
+        `  2. Answer ONLY what they just asked warmly and concisely.\n` +
         `  3. ONLY IF the patient EXPLICITLY asks to modify/update/change something in their booking (like Date, Time, City, Clinic Location, or Consultation Type):\n` +
         `     - Verify Tuesday closure rules for closed cities before confirming a date/city change.\n` +
         `     - Confirm that their **EXISTING Booking ${existingBooking.booking_query_id || ''}** has been UPDATED (not a new booking!), keep the SAME booking_query_id "${existingBooking.booking_query_id || '#GYN-001'}", and output [[BOOKING_CONFIRMED: ...]] with all updated fields.\n`,

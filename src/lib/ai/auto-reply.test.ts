@@ -1010,9 +1010,11 @@ describe('Conversation history extraction helpers', () => {
 
     expect(h.state.bookingInserts).toHaveLength(0)
     expect(h.state.bookingUpdates).toHaveLength(0)
+    expect(h.engineSendText.mock.calls.length).toBeLessThanOrEqual(1)
     const nonModReply = h.engineSendText.mock.calls.map((c) => c[0].text).join(' ')
     expect(nonModReply).toContain('#GYN-042')
     expect(nonModReply).toContain('पहले से कन्फर्म है')
+    expect(nonModReply).not.toContain('change करवानी हो तो बताइए')
     expect(nonModReply).not.toContain('#GYN-043')
 
     // 2. Explicit modification request ("date change... location Jaipur kar do"): updates existing booking in-place
@@ -1106,5 +1108,72 @@ describe('Conversation history extraction helpers', () => {
     expect(medReply).toContain('बिना Doctor से Consult किए')
     expect(medReply).toContain('legally')
     expect(medReply).toContain('Body Type')
+  })
+
+  it('corrects hallucinated weekday names in booking receipt dates (e.g. 8 December 2026 (शुक्रवार) -> Tuesday)', async () => {
+    h.engineSendText.mockClear()
+    h.state.conv = { assigned_agent_id: null, ai_autoreply_disabled: false, ai_reply_count: 1 }
+    h.loadAiConfig.mockResolvedValue(aiConfig({ autoReplyEnabled: true, systemPrompt: null }))
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'Gurgaon se hu, Saqulain 24, tomorrow 1:30 PM online video consultation book kar do' },
+    ])
+    h.retrieveKnowledge.mockResolvedValue([])
+    h.generateReply.mockResolvedValue({
+      text:
+        '🎉 बधाई हो साकुलैन अहमद जी! आपकी Appointment Booking सफलतापूर्वक दर्ज कर ली गई है। 🙏\n' +
+        '📋 Booking ID: #GYN-001\n👤 Patient Name: साकुलैन अहमद\n🎂 Age: 24\n📍 City: Gurgaon\n' +
+        '🏥 Consultation Type: Online Video Consultation (45 Min Dedicated Session)\n' +
+        '🗓️ Preferred Date & Time: 8 December 2026 (शुक्रवार) 1:30 PM\n' +
+        '🩺 स्वास्थ्य समस्या: स्पर्म काउंट की समस्या',
+      handoff: false,
+      usage: null,
+      contactUpdate: null,
+      bookingConfirmed: {
+        booking_query_id: '#GYN-001',
+        patient_name: 'साकुलैन अहमद',
+        city: 'Gurgaon',
+        age: '24',
+        preferred_date: '8 December 2026 (शुक्रवार)',
+        preferred_time: '1:30 PM',
+        health_concern: 'स्पर्म काउंट की समस्या',
+        consultation_type: 'video_consultation',
+      },
+    })
+
+    await dispatchInboundToAiReply(ARGS)
+
+    expect(h.engineSendText).toHaveBeenCalled()
+    expect(h.engineSendText.mock.calls.length).toBeLessThanOrEqual(2)
+    const sent = h.engineSendText.mock.calls.map((c) => c[0].text).join('\n')
+    expect(sent).not.toContain('शुक्रवार')
+    expect(sent).toContain('8 December 2026 (Tuesday)')
+  })
+
+  it('suppresses duplicate burst messages like "2 baje tak" sent seconds after booking confirmation', async () => {
+    h.engineSendText.mockClear()
+    h.state.existingBooking = {
+      id: 'booking-uuid-320',
+      booking_query_id: '#GYN-320',
+      patient_name: 'Saqulain Ahmad',
+      city: 'Gurgaon',
+      preferred_date: '8 December 2026 (Tuesday)',
+      preferred_time: '1:30 PM',
+      consultation_type: 'video_consultation',
+      status: 'confirmed',
+      created_at: new Date().toISOString(),
+    }
+    h.state.bookingUpdates = []
+    h.state.conv = { assigned_agent_id: null, ai_autoreply_disabled: false, ai_reply_count: 1 }
+    h.loadAiConfig.mockResolvedValue(aiConfig({ autoReplyEnabled: true, systemPrompt: null }))
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'tomorrow 1.30 ke baad' },
+      { role: 'user', content: '2 baje tak' },
+    ])
+
+    await dispatchInboundToAiReply(ARGS)
+
+    expect(h.engineSendText).not.toHaveBeenCalled()
+    expect(h.state.bookingUpdates).toHaveLength(1)
+    expect(h.state.bookingUpdates[0].payload.preferred_time).toContain('2 baje tak')
   })
 })

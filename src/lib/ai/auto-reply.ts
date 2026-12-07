@@ -38,6 +38,7 @@ import {
   resolveUpcomingWeekdayIST,
   formatISTDateWithWeekday,
   parseExplicitNumericOrMonthDateIST,
+  fixExplicitDateWeekdaysIST,
 } from './clinics'
 import { getManagedDiseaseVideos } from './disease-video-links'
 import { classifyInboundImageReport } from './vision'
@@ -157,7 +158,7 @@ export async function dispatchInboundToAiReply(
       db
         .from('bookings')
         .select(
-          'id, booking_query_id, patient_name, phone, city, preferred_date, preferred_time, health_concern, consultation_type, clinic_location, notes, status',
+          'id, booking_query_id, patient_name, phone, city, preferred_date, preferred_time, health_concern, consultation_type, clinic_location, notes, status, created_at',
         )
         .eq('account_id', accountId)
         .eq('contact_id', contactId)
@@ -179,6 +180,7 @@ export async function dispatchInboundToAiReply(
       clinic_location: string | null
       notes: string | null
       status: string | null
+      created_at?: string | null
     } | null
 
     const autoResponders = autoRespondersRes.data
@@ -244,6 +246,42 @@ export async function dispatchInboundToAiReply(
 
     const contact = contactRes.data
     const userMsg = latestUserMessage(messages)
+
+    // Post-Booking Rapid Burst Suppression:
+    // When a patient sends a quick follow-up tail within 90s right after booking confirmed
+    // (e.g. "tomorrow 1.30 ke baad" followed by "2 baje tak", or "ok"/"ji"), avoid triggering
+    // a redundant second AI turn right on top of the confirmation receipt.
+    if (
+      existingActiveBooking?.created_at &&
+      !isBookingModificationIntent(userMsg, messages) &&
+      !isAskingMedicineOrHerb(userMsg) &&
+      !/\b(?:fees|fee|charge|location|address|kahan|doctor\s*(?:ka\s*)?naam|degree)\b/i.test(userMsg) &&
+      !/(?:फीस|लोकेशन|पता|कहाँ|डॉक्टर\s*का\s*नाम|\?)/.test(userMsg)
+    ) {
+      const createdAtMs = Date.parse(existingActiveBooking.created_at)
+      const msSinceBooking = Number.isFinite(createdAtMs) ? Date.now() - createdAtMs : Infinity
+      if (msSinceBooking >= 0 && msSinceBooking < 90_000 && userMsg.trim().length <= 45) {
+        const hasTimeSuffix = /\b(?:\d{1,2}(?::\d{2})?\s*(?:am|pm|baje|tak)?|subah|shaam|dopahar|afternoon|evening|morning)\b|बजे|तक|सुबह|शाम|दोपहर/i.test(
+          userMsg,
+        )
+        if (hasTimeSuffix && existingActiveBooking.id) {
+          const prevTime = existingActiveBooking.preferred_time?.trim() || ''
+          const tail = userMsg.trim()
+          const updatedTime =
+            prevTime && !prevTime.toLowerCase().includes(tail.toLowerCase())
+              ? `${prevTime} (${tail})`
+              : prevTime || tail
+          await db
+            .from('bookings')
+            .update({ preferred_time: updatedTime, updated_at: new Date().toISOString() })
+            .eq('id', existingActiveBooking.id)
+        }
+        console.log(
+          `[ai auto-reply] suppressing redundant burst reply within ${Math.round(msSinceBooking / 1000)}s of booking ${existingActiveBooking.booking_query_id || ''} for ${contactId}`,
+        )
+        return
+      }
+    }
 
     // Trace details directly from accumulated chat history
     const tracedCity = extractCityFromMessages(messages)
@@ -765,33 +803,44 @@ export async function dispatchInboundToAiReply(
       replyText = replyText.replace(/#GYN-[A-Za-z0-9_-]+/gi, assignedQueryId)
     }
 
-    // If the requested weekday was reconciled OR effectiveBooking has a parsed calendar date
-    // that differs from what the model wrote in the receipt text, rewrite the receipt date cleanly.
+    // Always fix any hallucinated weekday names (e.g. "8 December 2026 (शुक्रवार)" -> "8 December 2026 (Tuesday)")
+    // everywhere in the reply text, and ensure receipt dates always reflect the true IST calendar weekday.
+    replyText = fixExplicitDateWeekdaysIST(replyText)
+
     if (effectiveBooking && !tuesdayBlockedCity) {
       const targetDateLabel =
         reconciledPreferredDate ||
         (effectiveBooking.preferred_date && !isPlaceholderValue(effectiveBooking.preferred_date)
           ? normalizePreferredDate(effectiveBooking.preferred_date)
           : '')
-      if (targetDateLabel) {
-        const targetParsed = parseCalendarDateIST(targetDateLabel)
-        const timeSuffix = effectiveBooking.preferred_time?.trim()
-          ? `, ${effectiveBooking.preferred_time.trim()}`
-          : ''
-        replyText = replyText.replace(
-          /(🗓️\s*Preferred Date & Time:\s*)([^\n]+)/gi,
-          (full, prefix, existingVal) => {
-            const existingParsed = parseCalendarDateIST(existingVal)
-            if (
-              reconciledPreferredDate ||
-              (targetParsed && existingParsed && targetParsed.getTime() !== existingParsed.getTime())
-            ) {
-              return `${prefix}${targetDateLabel}${timeSuffix}`
-            }
-            return full
-          },
-        )
-      }
+      const timeSuffix = effectiveBooking.preferred_time?.trim()
+        ? `, ${effectiveBooking.preferred_time.trim()}`
+        : ''
+      replyText = replyText.replace(
+        /(🗓️\s*Preferred Date & Time:\s*)([^\n]+)/gi,
+        (full, prefix, existingVal) => {
+          const explicitParsed =
+            parseExplicitNumericOrMonthDateIST(existingVal) ||
+            (targetDateLabel ? parseCalendarDateIST(targetDateLabel) : null) ||
+            parseCalendarDateIST(existingVal)
+          if (reconciledPreferredDate && explicitParsed) {
+            return `${prefix}${reconciledPreferredDate}${timeSuffix}`
+          }
+          if (explicitParsed) {
+            const cleanedTime = existingVal
+              .replace(/^.*?(?:\d{4}|january|february|march|april|may|june|july|august|september|october|november|december|जनवरी|फ़रवरी|फरवरी|मार्च|अप्रैल|मई|जून|जुलाई|अगस्त|सितंबर|सितम्बर|अक्टूबर|अक्तूबर|नवंबर|नवम्बर|दिसंबर|दिसम्बर)\s*(?:\d{4})?/i, '')
+              .replace(/^\s*\([^)]*\)/, '')
+              .replace(/^[\s,]+/, '')
+              .trim()
+            const finalTime = cleanedTime || effectiveBooking.preferred_time?.trim() || ''
+            return `${prefix}${formatISTDateWithWeekday(explicitParsed)}${finalTime ? (finalTime.startsWith('(') ? ` ${finalTime}` : `, ${finalTime}`) : ''}`
+          }
+          if (targetDateLabel) {
+            return `${prefix}${targetDateLabel}${timeSuffix}`
+          }
+          return full
+        },
+      )
     }
 
     // Clean up any stray template placeholders so patients never see developer notes like "[आपने पहले बताया था]"
@@ -1254,7 +1303,7 @@ export async function dispatchInboundToAiReply(
 
     // No-Rebooking Guard for Already-Booked Contacts:
     // If patient already has an active booking and did NOT ask to modify it,
-    // never show a duplicate booking confirmation receipt or re-ask to book an appointment.
+    // NEVER send duplicate booking receipts, re-booking prompts, or unsolicited "change karwa lo" messages!
     if (existingActiveBooking && !isBookingUpdateFlow && !tuesdayBlockedCity) {
       const emittedReceipt =
         replyText.includes('Booking ID:') ||
@@ -1263,16 +1312,11 @@ export async function dispatchInboundToAiReply(
 
       if (blockedDuplicateBooking || emittedReceipt) {
         const existingIdLabel = existingActiveBooking.booking_query_id || ''
-        const existingWhen = existingActiveBooking.preferred_date
-          ? ` (${existingActiveBooking.city || ''}${existingActiveBooking.city ? ' — ' : ''}${existingActiveBooking.preferred_date})`
-          : existingActiveBooking.city
-            ? ` (${existingActiveBooking.city})`
-            : ''
         replyText = isEnglish
-          ? `Your appointment booking (${existingIdLabel}) is already confirmed${existingWhen}. 🙏\n---\nYou don't need to book again! Our senior team will connect with you soon — please let us know if you would like to update the date, time, or clinic location. 🌸`
-          : `जी, आपकी Appointment Booking (${existingIdLabel}) पहले से कन्फर्म है${existingWhen}। 🙏\n---\nआपको दोबारा booking करने की ज़रूरत नहीं है! हमारी Senior टीम जल्द ही आपसे संपर्क करेगी। अगर आपको Date, Time या Location change करवानी हो तो बताइए, मैं तुरंत update कर दूँगी। 🌸`
+          ? `Your appointment (${existingIdLabel}) is already confirmed — our Senior team will connect with you shortly. 🙏`
+          : `जी, आपकी Appointment (${existingIdLabel}) पहले से कन्फर्म है — हमारी Senior टीम जल्द ही आपसे संपर्क करेगी। 🙏`
       } else {
-        // Strip accidental "appointment book karwa doon" pitches on already-booked patients
+        // Strip accidental "appointment book karwa doon" / unsolicited "change karwa lo" chatter
         replyText = replyText
           .replace(/(?:तो\s*)?(?:क्या\s*)?(?:आप|हम)\s*(?:अपना\s*)?(?:एक\s*बार\s*)?(?:अपॉइंटमेंट|appointment)\s*(?:बुक|book)\s*(?:कर\s*(?:लें|लीजिए|दूँ|लूँ|करवाना\s*चाहेंगे|चाहती\s*हैं))\??[।!?\s]*/gi, '')
           .replace(/(?:Would you like (?:me )?to book|Shall I book|Please book) an appointment[^.?!]*[.?!]\s*/gi, '')
@@ -1915,6 +1959,9 @@ export function normalizePreferredDate(inputDate?: string | null, referenceNow?:
     if (parsedWeekday) {
       return formatDate(parsedWeekday)
     }
+  } else {
+    // Clean any wrong parenthesized weekday on an explicit date (e.g. "8 December 2026 (शुक्रवार)" -> "8 December 2026 (Tuesday)")
+    trimmed = fixExplicitDateWeekdaysIST(trimmed, now)
   }
 
   // Remove any legacy trailing Hindi or conversational tags like " - Aaj", " - Kal"
