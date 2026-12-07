@@ -121,8 +121,20 @@ export function buildSystemPrompt(args: {
   latestUserMsg?: string
   /** Managed disease educational videos & emotional reassurance links */
   diseaseVideos?: DiseaseVideoEntry[]
+  /** Existing non-cancelled booking for this contact, if already booked */
+  existingBooking?: {
+    booking_query_id?: string | null
+    patient_name?: string | null
+    phone?: string | null
+    city?: string | null
+    preferred_date?: string | null
+    preferred_time?: string | null
+    health_concern?: string | null
+    consultation_type?: string | null
+    clinic_location?: string | null
+  } | null
 }): string {
-  const { userPrompt, mode, knowledge, contact, isEnglish, targetLanguage, latestUserMsg, diseaseVideos } = args
+  const { userPrompt, mode, knowledge, contact, isEnglish, targetLanguage, latestUserMsg, diseaseVideos, existingBooking } = args
 
   const now = new Date()
   const istDateString = now.toLocaleDateString('en-IN', {
@@ -242,7 +254,11 @@ export function buildSystemPrompt(args: {
       '  - (If patient is communicating in English):\n' +
       '    "At Gynocci, we have a specialized 5-member Senior Medical Panel consisting of highly experienced doctors (BAMS / Ayurvedacharyas and women\'s reproductive healthcare specialists) with many years of clinical experience. 🌸\n' +
       '    ---\n' +
-      '    Our medical panel deeply reviews your medical history, symptoms, and previous diagnostic reports together to guide you with root-cause Ayurvedic treatment without any side-effects."\n',
+      '    Our medical panel deeply reviews your medical history, symptoms, and previous diagnostic reports together to guide you with root-cause Ayurvedic treatment without any side-effects."\n' +
+      '• STRICT LEGAL & MEDICAL PRESCRIPTION POLICY (NEVER SUGGEST ANY MEDICINE, TABLET, OR AYURVEDIC HERB / JADIBUTI!):\n' +
+      '  - ABSOLUTELY FORBIDDEN: NEVER suggest, recommend, or name ANY medicine, tablet, capsule, syrup, goli, churna, kadha, or Ayurvedic herb/jadibuti (such as Ashwagandha, Shatavari, Lodhra, Ashokarishta, Triphala, Shilajit, Clomid, Letrozole, Metformin, etc.)!\n' +
+      '  - Whenever a patient asks for medicines, tablets, herbs, or home remedies (e.g. "kaunsi dawai lu?", "jadibuti batao", "medicine name batao", "dawa likh do"):\n' +
+      '    Politely explain in their language: बिना Doctor से consult किए किसी भी दवाई या जड़ी-बूटी का नाम बताना legally और medically allow नहीं है — क्योंकि हर किसी की Body Type (प्रकृति), Reports और Health Condition अलग होती है, और बिना जांच के कोई भी दवाई लेना नुकसानदायक हो सकता है। हमारी Senior Doctors की टीम consultation में पूरी जांच के बाद ही सही और सुरक्षित treatment बताती है।\n',
     '5. FEES PITCHING, TRUST & SIMPLE EXPLANATION (STRICT RULE):\n' +
       '• STRICT FORBIDDEN: NEVER MENTION ₹1,000 OR ₹500! Zero confusion allowed.\n' +
       '• ALWAYS STATE CLEARLY: "हमारी Doctor Consultation बिल्कुल Free है!"\n' +
@@ -355,7 +371,9 @@ export function buildSystemPrompt(args: {
       '• Hindi Concern Selection CTA (PCOD, ट्यूबल ब्लॉकेज, गर्भपात/कंसीव, स्पर्म समस्या, अन्य):\n' +
       '  - Immediately address their chosen concern directly in easy, warm Hindi! Never ask "Aapko kya problem hai" again.\n' +
       '  - Reassure them of natural Ayurvedic treatment and ask their Name, City, and Age.',
-    '8. WHATSAPP CHAT FORMAT & NATURAL PACING:\n' +
+    '7. CLINICAL LOCATION QUERIES (ASK WHICH CLINIC FIRST):\n' +
+      '  - If patient asks for clinic location / address WITHOUT specifying which city (e.g. "location bhejo", "address batao"): ALWAYS ask first: "आप हमारे किस Clinic की Location / Address चाहते हैं? कृपया शहर का नाम बताइए (Jaipur, Delhi, Lucknow, Amritsar, Ludhiana, Patna, Ranchi, Hisar, Rewari)।" Once they name the city, share that exact clinic\'s address & Google Maps link.\n' +
+      '8. WHATSAPP CHAT FORMAT & NATURAL PACING:\n' +
       '• Divide replies into 2 to 3 short bubbles separated by "---" on a new line (max 25-45 words per bubble).\n' +
       '• Keep tone friendly, conversational, and super easy to understand (simple Hindi + everyday English words).\n' +
       '• Output only clean message text — no markdown tables, bold headers, or "Reply:" prefix.',
@@ -427,6 +445,29 @@ export function buildSystemPrompt(args: {
         `  - At the VERY END of your reply, ALWAYS append this hidden tag:\n` +
         `    [[UPDATE_CONTACT: {"name": "Extracted Name", "city": "Extracted City"}]]\n` +
         `    (Example: [[UPDATE_CONTACT: {"name": "Rajesh", "city": "Kanpur"}]]). Only include fields they actually provided.`,
+    )
+  }
+
+  if (existingBooking && mode === 'auto_reply') {
+    const existingTypeLabel =
+      existingBooking.consultation_type === 'clinic_visit'
+        ? `Clinic Visit (${existingBooking.clinic_location || existingBooking.city || 'Clinic'})`
+        : 'Online Video Consultation'
+    parts.push(
+      `🛑 EXISTING ACTIVE BOOKING DETECTED FOR THIS PATIENT (NO RE-BOOKING RULE — STRICT):\n` +
+        `• This patient ALREADY has an active confirmed booking:\n` +
+        `  - Booking ID: ${existingBooking.booking_query_id || '#GYN-ACTIVE'}\n` +
+        `  - Patient Name: ${existingBooking.patient_name || 'N/A'}\n` +
+        `  - City: ${existingBooking.city || 'N/A'}\n` +
+        `  - Consultation Type: ${existingTypeLabel}\n` +
+        `  - Preferred Date & Time: ${existingBooking.preferred_date || 'N/A'}${existingBooking.preferred_time ? `, ${existingBooking.preferred_time}` : ''}\n` +
+        `  - Health Concern: ${existingBooking.health_concern || 'N/A'}\n` +
+        `• STRICT MANDATORY RULES WHEN PATIENT IS ALREADY BOOKED:\n` +
+        `  1. DO NOT ask them to book an appointment again! NEVER say "appointment book karwa doon?", NEVER re-ask Name, Age, Phone, or City, and NEVER generate a duplicate booking!\n` +
+        `  2. Answer their general queries warmly and reassure them that their booking (${existingBooking.booking_query_id || ''}) is already confirmed and our Senior team will connect shortly.\n` +
+        `  3. ONLY IF the patient EXPLICITLY asks to modify/update/change something in their booking (like Date, Time, City, Clinic Location, or Consultation Type):\n` +
+        `     - Verify Tuesday closure rules for closed cities before confirming a date/city change.\n` +
+        `     - Confirm that their **EXISTING Booking ${existingBooking.booking_query_id || ''}** has been UPDATED (not a new booking!), keep the SAME booking_query_id "${existingBooking.booking_query_id || '#GYN-001'}", and output [[BOOKING_CONFIRMED: ...]] with all updated fields.\n`,
     )
   }
 

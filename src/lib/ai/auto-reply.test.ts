@@ -17,6 +17,9 @@ const h = vi.hoisted(() => ({
     claim: true as boolean,
     updatePayload: null as Record<string, unknown> | null,
     rpcCalls: [] as { name: string; args: unknown }[],
+    existingBooking: null as Record<string, unknown> | null,
+    bookingInserts: [] as Record<string, unknown>[],
+    bookingUpdates: [] as { id: string; payload: Record<string, unknown> }[],
   },
 }))
 
@@ -65,12 +68,26 @@ vi.mock('./admin-client', () => ({
           neq: () => query,
           limit: () => query,
           order: () => query,
-          maybeSingle: () => Promise.resolve({ data: null, error: null }),
-          then: (resolve: any) => Promise.resolve({ data: [], error: null }).then(resolve),
+          maybeSingle: () =>
+            Promise.resolve({ data: h.state.existingBooking, error: null }),
+          then: (resolve: any) =>
+            Promise.resolve({
+              data: h.state.existingBooking ? [h.state.existingBooking] : [],
+              error: null,
+            }).then(resolve),
         }
         return {
           ...query,
-          insert: () => Promise.resolve({ data: null, error: null }),
+          insert: (payload: Record<string, unknown>) => {
+            h.state.bookingInserts.push(payload)
+            return Promise.resolve({ data: null, error: null })
+          },
+          update: (payload: Record<string, unknown>) => ({
+            eq: (_col: string, idVal: string) => {
+              h.state.bookingUpdates.push({ id: idVal, payload })
+              return Promise.resolve({ error: null })
+            },
+          }),
         }
       }
       if (table === 'tags') {
@@ -165,6 +182,9 @@ beforeEach(() => {
   h.state.claim = true
   h.state.updatePayload = null
   h.state.rpcCalls = []
+  h.state.existingBooking = null
+  h.state.bookingInserts = []
+  h.state.bookingUpdates = []
   h.loadAiConfig.mockResolvedValue(aiConfig())
   h.buildConversationContext.mockResolvedValue([{ role: 'user', content: 'hi' }])
   h.retrieveKnowledge.mockResolvedValue([])
@@ -943,5 +963,148 @@ describe('Conversation history extraction helpers', () => {
 
     const reportReply = h.engineSendText.mock.calls.map((c) => c[0].text).join(' ')
     expect(reportReply).toContain('आपने जो हमारे साथ अपनी Report / details साझा की है')
+  })
+
+  it('prevents duplicate re-booking once booked and updates existing booking only on modification request', async () => {
+    const existing = {
+      id: 'booking-uuid-42',
+      booking_query_id: '#GYN-042',
+      patient_name: 'Anjali',
+      phone: '9876543210',
+      city: 'Patna',
+      preferred_date: '9 December 2026 (Wednesday)',
+      preferred_time: '11:00 AM',
+      health_concern: 'PCOD',
+      consultation_type: 'clinic_visit',
+      clinic_location: 'Patna Clinic',
+      notes: 'Age: 28',
+      status: 'confirmed',
+    }
+
+    // 1. Follow-up question with no modification intent: must block duplicate booking
+    h.engineSendText.mockClear()
+    h.state.existingBooking = existing
+    h.state.bookingInserts = []
+    h.state.bookingUpdates = []
+    h.state.conv = { assigned_agent_id: null, ai_autoreply_disabled: false, ai_reply_count: 1 }
+    h.loadAiConfig.mockResolvedValue(aiConfig({ autoReplyEnabled: true, systemPrompt: null }))
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'Doctor report kab tak dekhenge?' },
+    ])
+    h.retrieveKnowledge.mockResolvedValue([])
+    h.generateReply.mockResolvedValue({
+      text: '🎉 बधाई हो Anjali जी! आपकी Booking सफलतापूर्वक दर्ज कर ली गई है।\n📋 Booking ID: #GYN-043',
+      handoff: false,
+      usage: null,
+      contactUpdate: null,
+      bookingConfirmed: {
+        booking_query_id: '#GYN-043',
+        patient_name: 'Anjali',
+        city: 'Patna',
+        preferred_date: '10 December 2026',
+        consultation_type: 'clinic_visit',
+      },
+    })
+
+    await dispatchInboundToAiReply(ARGS)
+
+    expect(h.state.bookingInserts).toHaveLength(0)
+    expect(h.state.bookingUpdates).toHaveLength(0)
+    const nonModReply = h.engineSendText.mock.calls.map((c) => c[0].text).join(' ')
+    expect(nonModReply).toContain('#GYN-042')
+    expect(nonModReply).toContain('पहले से कन्फर्म है')
+    expect(nonModReply).not.toContain('#GYN-043')
+
+    // 2. Explicit modification request ("date change... location Jaipur kar do"): updates existing booking in-place
+    h.engineSendText.mockClear()
+    h.state.existingBooking = existing
+    h.state.bookingInserts = []
+    h.state.bookingUpdates = []
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'Meri booking date change krke 10 December 2026 aur clinic location Jaipur kar do' },
+    ])
+    h.generateReply.mockResolvedValue({
+      text: 'Details update ki ja rahi hain',
+      handoff: false,
+      usage: null,
+      contactUpdate: null,
+      bookingConfirmed: null,
+    })
+
+    await dispatchInboundToAiReply(ARGS)
+
+    expect(h.state.bookingInserts).toHaveLength(0)
+    expect(h.state.bookingUpdates).toHaveLength(1)
+    expect(h.state.bookingUpdates[0].id).toBe('booking-uuid-42')
+    expect(h.state.bookingUpdates[0].payload.city).toBe('Jaipur')
+    expect(h.state.bookingUpdates[0].payload.preferred_date).toBe('10 December 2026 (Thursday)')
+    const modReply = h.engineSendText.mock.calls.map((c) => c[0].text).join('\n')
+    expect(modReply).toContain('#GYN-042')
+    expect(modReply).toContain('Update कर दी गई हैं')
+    expect(modReply).toContain('Jaipur')
+  })
+
+  it('asks which clinic city patient wants first before sending clinic location, then sends exact clinic card', async () => {
+    // 1. User asks for location without naming a city (even if contact has earlier city history)
+    h.engineSendText.mockClear()
+    h.state.conv = { assigned_agent_id: null, ai_autoreply_disabled: false, ai_reply_count: 1 }
+    h.loadAiConfig.mockResolvedValue(aiConfig({ autoReplyEnabled: true, systemPrompt: null }))
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'clinic location bhejo' },
+    ])
+    h.retrieveKnowledge.mockResolvedValue([])
+    h.generateReply.mockResolvedValue({
+      text: 'Clinic location',
+      handoff: false,
+      usage: null,
+      contactUpdate: null,
+      bookingConfirmed: null,
+    })
+
+    await dispatchInboundToAiReply(ARGS)
+
+    const askCityReply = h.engineSendText.mock.calls.map((c) => c[0].text).join(' ')
+    expect(askCityReply).toContain('किस Clinic की Location / Address चाहते हैं')
+    expect(askCityReply).not.toContain('maps.google.com')
+
+    // 2. Patient replies with specific clinic city -> immediately sends that clinic card
+    h.engineSendText.mockClear()
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'clinic location bhejo' },
+      { role: 'assistant', content: askCityReply },
+      { role: 'user', content: 'Patna' },
+    ])
+
+    await dispatchInboundToAiReply(ARGS)
+
+    const patnaReply = h.engineSendText.mock.calls.map((c) => c[0].text).join(' ')
+    expect(patnaReply).toContain('पटना')
+    expect(patnaReply).toContain('https://maps.google.com/?q=Gynocci+Kankarbagh+Main+Road+Patna')
+  })
+
+  it('refuses to prescribe medicines or Ayurvedic herbs politely due to legal & body-type policy', async () => {
+    h.engineSendText.mockClear()
+    h.state.conv = { assigned_agent_id: null, ai_autoreply_disabled: false, ai_reply_count: 1 }
+    h.loadAiConfig.mockResolvedValue(aiConfig({ autoReplyEnabled: true, systemPrompt: null }))
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'PCOD thik karne ke liye kaunsi dawai ya jadibuti lu? naam batao' },
+    ])
+    h.retrieveKnowledge.mockResolvedValue([])
+    h.generateReply.mockResolvedValue({
+      text: 'Aap Ashwagandha aur Shatavari churna le sakti hain',
+      handoff: false,
+      usage: null,
+      contactUpdate: null,
+      bookingConfirmed: null,
+    })
+
+    await dispatchInboundToAiReply(ARGS)
+
+    const medReply = h.engineSendText.mock.calls.map((c) => c[0].text).join(' ')
+    expect(medReply).not.toContain('Ashwagandha')
+    expect(medReply).not.toContain('Shatavari')
+    expect(medReply).toContain('बिना Doctor से Consult किए')
+    expect(medReply).toContain('legally')
+    expect(medReply).toContain('Body Type')
   })
 })

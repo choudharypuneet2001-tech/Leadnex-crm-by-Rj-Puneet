@@ -129,7 +129,7 @@ export async function dispatchInboundToAiReply(
 
     // Parallelize pre-checks for minimum latency: automations, conversation status,
     // recent context messages, contact details, account name, and managed disease video links are fetched simultaneously.
-    const [autoRespondersRes, convRes, messages, contactRes, accountRes, managedVideos] = await Promise.all([
+    const [autoRespondersRes, convRes, messages, contactRes, accountRes, managedVideos, existingBookingRes] = await Promise.all([
       db
         .from('automations')
         .select('id, trigger_type, trigger_config')
@@ -154,7 +154,32 @@ export async function dispatchInboundToAiReply(
         .eq('id', accountId)
         .maybeSingle(),
       getManagedDiseaseVideos(db, accountId),
+      db
+        .from('bookings')
+        .select(
+          'id, booking_query_id, patient_name, phone, city, preferred_date, preferred_time, health_concern, consultation_type, clinic_location, notes, status',
+        )
+        .eq('account_id', accountId)
+        .eq('contact_id', contactId)
+        .neq('status', 'cancelled')
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle(),
     ])
+    const existingActiveBooking = (existingBookingRes?.data ?? null) as {
+      id: string
+      booking_query_id: string | null
+      patient_name: string | null
+      phone: string | null
+      city: string | null
+      preferred_date: string | null
+      preferred_time: string | null
+      health_concern: string | null
+      consultation_type: string | null
+      clinic_location: string | null
+      notes: string | null
+      status: string | null
+    } | null
 
     const autoResponders = autoRespondersRes.data
     if (autoResponders && autoResponders.length > 0) {
@@ -330,6 +355,7 @@ export async function dispatchInboundToAiReply(
           ? `${userMsg}\n[SYSTEM NOTE: The image the patient just sent is a personal/casual non-medical photo, NOT a medical report.]`
           : userMsg,
       diseaseVideos: managedVideos,
+      existingBooking: existingActiveBooking,
     })
 
     const { text, handoff, usage, contactUpdate, bookingConfirmed } = await generateReply({
@@ -382,6 +408,10 @@ export async function dispatchInboundToAiReply(
     let assignedQueryId: string | null = null
     let tuesdayBlockedCity: string | null = null
     let tuesdayBlockedDate: string | null = null
+    let isBookingUpdateFlow = false
+    let blockedDuplicateBooking = false
+
+    const isModifyBookingIntent = isBookingModificationIntent(userMsg, messages)
 
     // Fallback: If model generated a booking receipt in text but bookingConfirmed tag was missing or truncated
     let effectiveBooking = bookingConfirmed
@@ -420,6 +450,113 @@ export async function dispatchInboundToAiReply(
       }
     }
 
+    // No-Rebooking Enforcement:
+    // If contact already has an active non-cancelled booking:
+    // 1) If they did NOT ask to modify/reschedule/update details -> NEVER re-book or overwrite!
+    // 2) If they DID ask to modify/reschedule/update date/time/location -> merge updates into existing booking!
+    if (existingActiveBooking) {
+      if (!isModifyBookingIntent) {
+        if (effectiveBooking) {
+          console.log(
+            `[ai auto-reply] preventing duplicate booking for already-booked contact ${contactId} (${existingActiveBooking.booking_query_id})`,
+          )
+          blockedDuplicateBooking = true
+          effectiveBooking = null
+        }
+      } else {
+        isBookingUpdateFlow = true
+        const msgClinic = findClinicByCity(userMsg)
+        const msgCity = msgClinic?.city || extractCityFromMessages([{ role: 'user', content: userMsg }])
+        const msgDateObj = parseCalendarDateIST(userMsg)
+        const msgTimeMatch = userMsg.match(
+          /\b(\d{1,2}(?::\d{2})?\s*(?:am|pm)|(?:सुबह|शाम|दोपहर)\s*\d{1,2}(?::\d{2})?\s*(?:बजे)?|\d{1,2}(?::\d{2})?\s*(?:baje|बजे))\b/i,
+        )
+        const msgWantsClinic =
+          /\b(?:clinic\s*visit|clinic\s*me|clinic\s*aana|clinic\s*jana)\b|क्लिनिक/i.test(userMsg) ||
+          Boolean(msgClinic)
+        const msgWantsVideo = /\b(?:online|video\s*(?:call|consult|consultation))\b|ऑनलाइन|वीडियो/i.test(
+          userMsg,
+        )
+
+        const mergedCity =
+          msgCity ||
+          (effectiveBooking?.city && !isPlaceholderValue(effectiveBooking.city)
+            ? effectiveBooking.city.trim()
+            : null) ||
+          existingActiveBooking.city ||
+          effectiveCity ||
+          undefined
+
+        const mergedDate =
+          (msgDateObj ? formatISTDateWithWeekday(msgDateObj) : null) ||
+          (effectiveBooking?.preferred_date && !isPlaceholderValue(effectiveBooking.preferred_date)
+            ? effectiveBooking.preferred_date.trim()
+            : null) ||
+          existingActiveBooking.preferred_date ||
+          undefined
+
+        const mergedTime =
+          (msgTimeMatch ? msgTimeMatch[1].trim() : null) ||
+          effectiveBooking?.preferred_time?.trim() ||
+          existingActiveBooking.preferred_time ||
+          undefined
+
+        let mergedType: 'clinic_visit' | 'video_consultation' =
+          existingActiveBooking.consultation_type === 'clinic_visit'
+            ? 'clinic_visit'
+            : 'video_consultation'
+        if (msgWantsVideo && !msgWantsClinic) {
+          mergedType = 'video_consultation'
+        } else if (msgWantsClinic || (mergedCity && isClinicCity(mergedCity) && msgCity)) {
+          mergedType = isClinicCity(mergedCity) ? 'clinic_visit' : 'video_consultation'
+        } else if (effectiveBooking?.consultation_type) {
+          mergedType =
+            isClinicCity(mergedCity) &&
+            effectiveBooking.consultation_type.toLowerCase().includes('clinic')
+              ? 'clinic_visit'
+              : 'video_consultation'
+        }
+
+        effectiveBooking = {
+          booking_query_id: existingActiveBooking.booking_query_id || '#GYN-001',
+          patient_name:
+            (effectiveBooking?.patient_name && !isPlaceholderValue(effectiveBooking.patient_name)
+              ? effectiveBooking.patient_name.trim()
+              : null) ||
+            existingActiveBooking.patient_name ||
+            effectiveName ||
+            undefined,
+          phone:
+            (effectiveBooking?.phone && !isPlaceholderValue(effectiveBooking.phone)
+              ? effectiveBooking.phone.trim()
+              : null) ||
+            existingActiveBooking.phone ||
+            effectivePhone ||
+            undefined,
+          city: mergedCity,
+          age:
+            effectiveBooking?.age ||
+            (existingActiveBooking.notes?.replace(/^Age:\s*/i, '').trim() || undefined) ||
+            tracedAge ||
+            undefined,
+          preferred_date: mergedDate,
+          preferred_time: mergedTime,
+          health_concern:
+            (effectiveBooking?.health_concern && !isPlaceholderValue(effectiveBooking.health_concern)
+              ? effectiveBooking.health_concern.trim()
+              : null) ||
+            existingActiveBooking.health_concern ||
+            tracedConcern ||
+            undefined,
+          consultation_type: mergedType,
+          clinic_location:
+            mergedType === 'clinic_visit' && mergedCity && isClinicCity(mergedCity)
+              ? `${mergedCity} Clinic`
+              : undefined,
+        }
+      }
+    }
+
     // Reconcile requested weekday (e.g. patient asked for "budhwar" = Wednesday,
     // prevent LLM from accidentally emitting a Tuesday date) and enforce Tuesday closure.
     let reconciledPreferredDate: string | null = null
@@ -453,10 +590,13 @@ export async function dispatchInboundToAiReply(
       }
     }
 
-    // If an appointment booking was confirmed by the assistant, save it to `bookings`
+    // If an appointment booking was confirmed (or modified for an already-booked contact), save/update in `bookings`
     if (effectiveBooking) {
       try {
-        assignedQueryId = await getNextBookingQueryId(db, accountId)
+        assignedQueryId =
+          isBookingUpdateFlow && existingActiveBooking?.booking_query_id
+            ? existingActiveBooking.booking_query_id
+            : await getNextBookingQueryId(db, accountId)
         const queryId = assignedQueryId
 
         let patientName =
@@ -498,23 +638,29 @@ export async function dispatchInboundToAiReply(
 
         if (city && city.toLowerCase() !== 'naam' && city.toLowerCase() !== 'patient') {
           // Check if an existing booking already exists for this contact to prevent duplicate re-entries
-          let existingBookingId: string | null = null
-          let existingQueryId: string | null = null
+          let existingBookingId: string | null = existingActiveBooking?.id ?? null
+          let existingQueryId: string | null = existingActiveBooking?.booking_query_id ?? null
 
-          const { data: existingRows } = await db
-            .from('bookings')
-            .select('id, booking_query_id')
-            .eq('account_id', accountId)
-            .eq('contact_id', contactId)
-            .order('created_at', { ascending: false })
-            .limit(1)
+          if (!existingBookingId) {
+            const { data: existingRows } = await db
+              .from('bookings')
+              .select('id, booking_query_id')
+              .eq('account_id', accountId)
+              .eq('contact_id', contactId)
+              .neq('status', 'cancelled')
+              .order('created_at', { ascending: false })
+              .limit(1)
 
-          if (existingRows && existingRows.length > 0) {
-            existingBookingId = existingRows[0].id
-            existingQueryId = existingRows[0].booking_query_id
+            if (existingRows && existingRows.length > 0) {
+              existingBookingId = existingRows[0].id
+              existingQueryId = existingRows[0].booking_query_id
+            }
           }
 
           if (existingBookingId) {
+            if (existingQueryId) {
+              assignedQueryId = existingQueryId
+            }
             // Update existing booking in-place instead of creating duplicate re-entry
             const updatePayload: Record<string, any> = {
               updated_at: new Date().toISOString(),
@@ -526,7 +672,7 @@ export async function dispatchInboundToAiReply(
             if (preferredTime) updatePayload.preferred_time = preferredTime
             if (healthConcern) updatePayload.health_concern = healthConcern
             if (consultationType) updatePayload.consultation_type = consultationType
-            if (clinicLocation) updatePayload.clinic_location = clinicLocation
+            updatePayload.clinic_location = clinicLocation
             if (notes) updatePayload.notes = notes
 
             const { error: updateErr } = await db
@@ -717,30 +863,48 @@ export async function dispatchInboundToAiReply(
     }
 
     // Dedicated Clinic Location & Google Maps Handler:
+    // - If user asks "kahan kahan / all clinics" -> send all clinics list.
+    // - If user specifies a clinic city in THIS message (or answers our "kis clinic ki location" prompt) -> send exact clinic card.
+    // - If user asks for location WITHOUT specifying which clinic -> ask which clinic city they want FIRST!
     const isAskingAllClinics =
       /\b(?:kahan\s+kahan|sab\s+clinic|all\s+clinic|list\s+of\s+clinic|kaha\s+kaha|where\s+are\s+your\s+clinics|all\s+locations|saari\s+clinic)\b/i.test(userMsg) ||
       /(?:कहाँ\s*कहाँ|कहा\s*कहा|सब\s*क्लीनिक|क्लीनिक\s*कहाँ\s*कहाँ|कहाँ\s*पर\s*हैं)/.test(userMsg)
 
+    const prevAssistantMsg =
+      [...messages].reverse().find((m) => m.role === 'assistant')?.content || ''
+    const prevAsstAskedWhichClinic =
+      /(?:किस\s*Clinic\s*की\s*Location|kis\s*clinic\s*ki\s*location|which\s*of\s*our\s*clinics)/i.test(
+        prevAssistantMsg,
+      )
+
+    const directClinicInMsg = findClinicByCity(userMsg)
+    const cityInCurrentMsg =
+      directClinicInMsg?.city || extractCityFromMessages([{ role: 'user', content: userMsg }])
+
     const isAskingClinicLocation =
       isAskingAllClinics ||
       /\b(?:location|locaiton|map|address|pata|kahan\s+hai|kahan\s+h|kidhar\s+hai|kidhar\s+h|clinic\s+kahan|kaha\s+hai|google\s+map|google\s+maps|kahan\s+par\s+hai|where\s+is)\b/i.test(userMsg) ||
-      /(?:लोकेशन|पता|कहाँ|कहा|कहाँ\s*है|कहा\s*है|गूगल\s*मैप|एड्रेस)/.test(userMsg)
+      /(?:लोकेशन|पता|कहाँ|कहा|कहाँ\s*है|कहा\s*है|गूगल\s*मैप|एड्रेस)/.test(userMsg) ||
+      Boolean(prevAsstAskedWhichClinic && cityInCurrentMsg)
 
     if (isAskingClinicLocation) {
       if (isAskingAllClinics) {
         replyText = formatAllClinicsList(isEnglish)
-      } else {
-        const cityInMsg = extractCityFromMessages([{ role: 'user', content: userMsg }])
-        const targetCity = cityInMsg || finalCity || tracedCity
-        const clinic = findClinicByCity(targetCity)
-
+      } else if (cityInCurrentMsg) {
+        const clinic = findClinicByCity(cityInCurrentMsg)
         if (clinic) {
           replyText = formatClinicCard(clinic.city, isEnglish)
-        } else if (targetCity && !isClinicCity(targetCity)) {
-          replyText = formatNoClinicCityMessage(targetCity, isEnglish)
         } else {
-          replyText = formatAllClinicsList(isEnglish)
+          replyText = formatNoClinicCityMessage(cityInCurrentMsg, isEnglish)
         }
+      } else {
+        replyText = isEnglish
+          ? 'Sure! Which of our clinics would you like the location & address for? 🙏\n' +
+            '---\n' +
+            'Please share the city name (our Clinics are in **Jaipur, Delhi, Lucknow, Amritsar, Ludhiana, Patna, Ranchi, Hisar, and Rewari**) so I can send you the exact address and Google Maps link. 📍'
+          : 'जी बिल्कुल! आप हमारे किस Clinic की Location / Address चाहते हैं? 🙏\n' +
+            '---\n' +
+            'कृपया शहर (City) का नाम बताइए — हमारे Clinics **Jaipur, Delhi, Lucknow, Amritsar, Ludhiana, Patna, Ranchi, Hisar और Rewari** में हैं। आप शहर बताएंगे तो मैं तुरंत वहाँ का exact Address और Google Maps Link भेज दूँगी। 📍'
       }
     }
 
@@ -1056,8 +1220,122 @@ export async function dispatchInboundToAiReply(
       replyText = formatTuesdayClosedMessage(locationForTuesdayCheck, targetLanguage, userMsg)
     }
 
+    // Strict Legal & Medical Prescription Policy Guard:
+    // Never name/prescribe any medicine, tablet, capsule, syrup, or Ayurvedic herb/jadibuti.
+    const medicineQueryOrLeak =
+      isAskingMedicineOrHerb(userMsg) || containsBannedMedicineOrHerb(replyText)
+    if (
+      medicineQueryOrLeak &&
+      !tuesdayBlockedCity &&
+      !replyText.includes('Booking ID:') &&
+      !replyText.includes('📋 Booking ID') &&
+      !replyText.includes('सफलतापूर्वक दर्ज')
+    ) {
+      const bookingContextLineHindi = existingActiveBooking
+        ? `आपकी Appointment Booking (${existingActiveBooking.booking_query_id || ''}) पहले से कन्फर्म है — हमारी Senior Doctors टीम consultation में आपके reports और body type के हिसाब से आपको सबसे सुरक्षित और सही treatment देगी। 🙏`
+        : `सही और सुरक्षित इलाज के लिए आप हमारी 5 Senior Doctors की टीम से consult कर सकते हैं — Doctors आपकी body type और reports देखकर ही सही treatment तय करते हैं। 🙏`
+
+      const bookingContextLineEnglish = existingActiveBooking
+        ? `Your appointment (${existingActiveBooking.booking_query_id || ''}) is already confirmed — our Senior Doctors will review your reports and body type during consultation to guide you with the safest personalized treatment. 🙏`
+        : `For safe and effective care, our 5 Senior Doctors team evaluates your reports and body type first before suggesting any treatment. Would you like to know about a Clinic Visit or Online Video Consultation? 🙏`
+
+      replyText = isEnglish
+        ? 'Recommending or naming any medicine, tablet, or Ayurvedic herb without a Doctor\'s consultation is not legally or medically permitted. 🙏\n' +
+          '---\n' +
+          'Every person has a different body type (Prakriti), medical reports, and underlying condition — taking any medicine without proper medical evaluation can be harmful. 🌸\n' +
+          '---\n' +
+          bookingContextLineEnglish
+        : 'दवाई (Medicine) या किसी भी जड़ी-बूटी के बारे में बिना Doctor से Consult किए नाम बताना legally और medically allow नहीं है। 🙏\n' +
+          '---\n' +
+          'क्योंकि हर किसी की Body Type (प्रकृति), Reports और Health Condition अलग होती है — बिना Doctor जांच के कोई भी दवाई लेना नुकसानदायक हो सकता है। 🌸\n' +
+          '---\n' +
+          bookingContextLineHindi
+    }
+
+    // No-Rebooking Guard for Already-Booked Contacts:
+    // If patient already has an active booking and did NOT ask to modify it,
+    // never show a duplicate booking confirmation receipt or re-ask to book an appointment.
+    if (existingActiveBooking && !isBookingUpdateFlow && !tuesdayBlockedCity) {
+      const emittedReceipt =
+        replyText.includes('Booking ID:') ||
+        replyText.includes('📋 Booking ID') ||
+        replyText.includes('सफलतापूर्वक दर्ज')
+
+      if (blockedDuplicateBooking || emittedReceipt) {
+        const existingIdLabel = existingActiveBooking.booking_query_id || ''
+        const existingWhen = existingActiveBooking.preferred_date
+          ? ` (${existingActiveBooking.city || ''}${existingActiveBooking.city ? ' — ' : ''}${existingActiveBooking.preferred_date})`
+          : existingActiveBooking.city
+            ? ` (${existingActiveBooking.city})`
+            : ''
+        replyText = isEnglish
+          ? `Your appointment booking (${existingIdLabel}) is already confirmed${existingWhen}. 🙏\n---\nYou don't need to book again! Our senior team will connect with you soon — please let us know if you would like to update the date, time, or clinic location. 🌸`
+          : `जी, आपकी Appointment Booking (${existingIdLabel}) पहले से कन्फर्म है${existingWhen}। 🙏\n---\nआपको दोबारा booking करने की ज़रूरत नहीं है! हमारी Senior टीम जल्द ही आपसे संपर्क करेगी। अगर आपको Date, Time या Location change करवानी हो तो बताइए, मैं तुरंत update कर दूँगी। 🌸`
+      } else {
+        // Strip accidental "appointment book karwa doon" pitches on already-booked patients
+        replyText = replyText
+          .replace(/(?:तो\s*)?(?:क्या\s*)?(?:आप|हम)\s*(?:अपना\s*)?(?:एक\s*बार\s*)?(?:अपॉइंटमेंट|appointment)\s*(?:बुक|book)\s*(?:कर\s*(?:लें|लीजिए|दूँ|लूँ|करवाना\s*चाहेंगे|चाहती\s*हैं))\??[।!?\s]*/gi, '')
+          .replace(/(?:Would you like (?:me )?to book|Shall I book|Please book) an appointment[^.?!]*[.?!]\s*/gi, '')
+          .trim()
+      }
+    }
+
+    // Updated-Booking Receipt Formatting when an existing booking was modified:
+    if (isBookingUpdateFlow && effectiveBooking && !tuesdayBlockedCity) {
+      const updId = assignedQueryId || existingActiveBooking?.booking_query_id || '#GYN-001'
+      const updName =
+        effectiveBooking.patient_name || existingActiveBooking?.patient_name || finalPatientName
+      const updAge = effectiveBooking.age || finalAge || ''
+      const updPhone = effectiveBooking.phone || existingActiveBooking?.phone || finalPhone || ''
+      const updCity = effectiveBooking.city || existingActiveBooking?.city || finalCity || ''
+      const updType =
+        effectiveBooking.consultation_type === 'clinic_visit' && isClinicCity(updCity)
+          ? `Clinic Visit - (${updCity} Clinic)`
+          : 'Online Video Consultation (45 Min Dedicated Session)'
+      const updDateRaw = normalizePreferredDate(
+        effectiveBooking.preferred_date || existingActiveBooking?.preferred_date || '',
+      )
+      const updTimeRaw =
+        effectiveBooking.preferred_time || existingActiveBooking?.preferred_time || ''
+      const updDateTime = [updDateRaw, updTimeRaw].filter(Boolean).join(', ')
+      const updConcern =
+        effectiveBooking.health_concern && !isPlaceholderValue(effectiveBooking.health_concern)
+          ? effectiveBooking.health_concern
+          : existingActiveBooking?.health_concern || finalConcern
+
+      replyText = isEnglish
+        ? `✅ Your existing Appointment Booking (${updId}) details have been updated! 🙏\n\n` +
+          `📋 Booking ID: ${updId}\n` +
+          `👤 Patient Name: ${updName}\n` +
+          (updAge ? `🎂 Age: ${updAge}\n` : '') +
+          (updPhone ? `📱 Mobile No: ${updPhone}\n` : '') +
+          `📍 City: ${updCity}\n` +
+          `🏥 Consultation Type: ${updType}\n` +
+          `🗓️ Preferred Date & Time: ${updDateTime}\n` +
+          `🩺 Health Concern: ${updConcern}\n` +
+          `---\n` +
+          (effectiveBooking.consultation_type === 'clinic_visit'
+            ? 'Our Senior Gynocci team will coordinate with you shortly as per your updated clinic visit schedule. ✨'
+            : 'Our Senior Gynocci team will connect with you shortly as per your updated consultation schedule. ✨')
+        : `✅ आपकी Booking (${updId}) की Details Update कर दी गई हैं! 🙏\n\n` +
+          `📋 Booking ID: ${updId}\n` +
+          `👤 Patient Name: ${updName}\n` +
+          (updAge ? `🎂 Age: ${updAge}\n` : '') +
+          (updPhone ? `📱 Mobile No: ${updPhone}\n` : '') +
+          `📍 City: ${updCity}\n` +
+          `🏥 Consultation Type: ${updType}\n` +
+          `🗓️ Preferred Date & Time: ${updDateTime}\n` +
+          `🩺 स्वास्थ्य समस्या: ${updConcern}\n` +
+          `---\n` +
+          (effectiveBooking.consultation_type === 'clinic_visit'
+            ? 'हमारी Senior Gynocci टीम आपके updated Clinic Visit समय के अनुसार जल्द ही आपसे call पर संपर्क करेगी। ✨'
+            : 'हमारी Senior Gynocci टीम आपके updated Video Consultation समय के अनुसार जल्द ही आपसे संपर्क करेगी। ✨')
+    }
+
     const isBookingResponse =
       !tuesdayBlockedCity &&
+      !blockedDuplicateBooking &&
+      !isBookingUpdateFlow &&
       (replyText.includes('Booking ID:') ||
         replyText.includes('📋 Booking ID') ||
         replyText.includes('सफलतापूर्वक दर्ज'))
@@ -1373,6 +1651,94 @@ export async function getNextBookingQueryId(
   }
 }
 
+/**
+ * Returns true if the patient explicitly asks to modify/update/reschedule
+ * an already-confirmed booking (date, time, clinic location, city, consultation type).
+ */
+export function isBookingModificationIntent(
+  userMsg: string,
+  messages: { role: string; content: string }[] = [],
+): boolean {
+  const lower = (userMsg || '').toLowerCase()
+  const prevAsst = [...messages].reverse().find((m) => m.role === 'assistant')?.content || ''
+  const asstAskedWhatToChange =
+    /(?:date,\s*time\s*(?:या|or)\s*location\s*change|what\s+would\s+you\s+like\s+to\s*(?:change|update)|क्या\s*change\s*करवा|तारीख.*बदल)/i.test(
+      prevAsst,
+    )
+
+  const hasChangeVerb =
+    /\b(?:change|update|modify|edit|reschedule|shift|postpone|prepone|sahi\s*kar|theek\s*kar|badal|badlo|badalna|replace|ki\s*jagah)\b/i.test(
+      lower,
+    ) ||
+    /(?:चेंज|अपडेट|बदल|सही\s*कर|ठीक\s*कर|की\s*जगह|तारीख\s*बदल|लोकेशन\s*बदल)/.test(userMsg)
+
+  const hasBookingField =
+    /\b(?:date|time|timing|slot|location|city|clinic|visit|online|video|din|tarikh|tareekh|booking|appointment)\b/i.test(
+      lower,
+    ) ||
+    /(?:तारीख|समय|लोकेशन|शहर|क्लिनिक|बुकिंग|अपॉइंटमेंट|ऑनलाइन|वीडियो)/.test(userMsg) ||
+    Boolean(parseCalendarDateIST(userMsg)) ||
+    Boolean(findClinicByCity(userMsg)) ||
+    Boolean(extractCityFromMessages([{ role: 'user', content: userMsg }]))
+
+  if (hasChangeVerb && hasBookingField) return true
+  if (/\b(?:reschedule|postpone|prepone|location\s+change|date\s+change|time\s+change)\b/i.test(lower)) {
+    return true
+  }
+  if (
+    asstAskedWhatToChange &&
+    (Boolean(parseCalendarDateIST(userMsg)) ||
+      Boolean(findClinicByCity(userMsg)) ||
+      Boolean(extractCityFromMessages([{ role: 'user', content: userMsg }])))
+  ) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Detects direct patient requests asking which specific medicine, tablet,
+ * or Ayurvedic herb/jadibuti to take.
+ */
+export function isAskingMedicineOrHerb(text?: string | null): boolean {
+  if (!text) return false
+  const t = text.trim()
+  if (!t) return false
+
+  return (
+    /(?:kaun\s*si|kon\s*si|kya|koi|acch?i|best)\s*(?:dawa(?:i|iy?an)?|medi[cs]ines?|tablets?|capsules?|syrups?|pills?|goli(?:ya|yan)?|jadibuti(?:ya|yan)?|jadi[\s-]*buti|herbs?|nuskha|nuskhe|gharelu\s*upay)/i.test(
+      t,
+    ) ||
+    /(?:dawa(?:i|iy?an)?|medi[cs]ines?|tablets?|capsules?|goli(?:ya|yan)?|jadibuti(?:ya|yan)?|jadi[\s-]*buti|nuskha|nuskhe)\s*(?:ka\s*naam|naam|name|batao|bataiye|bataen|bataye|likh\s*do|suggest|prescribe|de\s*do|le\s*lu|le\s*loon|lu|kha\s*lu)/i.test(
+      t,
+    ) ||
+    /\b(?:what|which|suggest|recommend|prescribe)\s+(?:a\s+)?(?:medicine|medicines|tablet|tablets|pill|pills|herb|herbs|syrup|capsule|remedy|prescription)\b/i.test(
+      t,
+    ) ||
+    /(?:medicine\s*name|prescription\s*de\s*do|bina\s*doctor\s*dawai)/i.test(t) ||
+    /(?:कौन\s*सी|कोई|अच्छी)\s*(?:दवाई|दवा|गोली|जड़ी[\s-]*बूटी|नुस्खा|चूर्ण|काढ़ा)/.test(t) ||
+    /(?:दवाई|दवा|गोली|जड़ी[\s-]*बूटी|नुस्खा|चूर्ण|काढ़ा)\s*(?:का\s*नाम|नाम|बता|लिख|सुझा|दे\s*दो|ले\s*लूँ|लूँ|खाऊँ)/.test(
+      t,
+    )
+  )
+}
+
+/**
+ * Checks whether generated assistant text mentions any specific medicine or herb names
+ * (Ayurvedic jadibuti or allopathic drugs) that must not be suggested without Doctor consult.
+ */
+export function containsBannedMedicineOrHerb(text?: string | null): boolean {
+  if (!text) return false
+  return (
+    /\b(?:ashwagandha|shatavari|lodhra|ashokarishta|dashmool|triphala|shilajit|gokshura|kaunch|safed\s*musli|putrajeevak|shivlingi|phala\s*ghrita|kanchanar\s*guggul|chandraprabha|clomid|clomiphene|letrozole|metformin|duphaston|norethisterone|progesterone|folic\s*acid|paracetamol|ibuprofen|doxycycline|azithromycin|amoxicillin)\b/i.test(
+      text,
+    ) ||
+    /(?:अश्वगंधा|शतावरी|लोध्र|अशोकारिष्ट|दशमूल|त्रिफला|शिलाजीत|गोक्षुर|कौंच|सफेद\s*मूसली|पुत्रजीवक|शिवलिंगी|फलघृत|कांचनार\s*गूगल|चंद्रप्रभा)/.test(
+      text,
+    )
+  )
+}
+
 /** Returns true if a field value looks like an unfilled template placeholder. */
 export function isPlaceholderValue(value?: string | null): boolean {
   if (!value || !value.trim()) return true
@@ -1665,7 +2031,12 @@ export function extractCityFromMessages(messages: { role: string; content: strin
     'pati', 'patni', 'bache', 'bacha', 'dil', 'dawa', 'dawai', 'ilaaj', 'treatment', 'madhyam',
     'tarah', 'rupaye', 'rupees', 'fees', 'paise', 'humare', 'hamare', 'unke', 'inka', 'sab',
     'yeh', 'ye', 'woh', 'wo', 'aise', 'baat', 'start', 'kare', 'karna', 'karein', 'patient',
-    'kisse', 'isse', 'usse', 'kaise', 'karo', 'karen', 'dena', 'deni', 'lena', 'leni'
+    'kisse', 'isse', 'usse', 'kaise', 'karo', 'karen', 'dena', 'deni', 'lena', 'leni',
+    'bhejo', 'bhejiye', 'bhejna', 'batao', 'bataiye', 'bataye', 'batana', 'send',
+    'chahiye', 'chaiye', 'chahte', 'chahti', 'address', 'pata', 'map', 'maps', 'google',
+    'link', 'kidhar', 'kaun', 'konsi', 'kaunsi', 'kis', 'please', 'pls', 'plz',
+    'dijiye', 'dedo', 'kardo', 'rakh', 'milega', 'milegi', 'change', 'update',
+    'भेजो', 'भेजिये', 'बताओ', 'बताइए', 'बताएं', 'चाहिए', 'चाहते', 'लोकेशन', 'पता', 'कहाँ', 'कहा'
   ])
 
   // PASS 1: Check known Indian cities (newest user message to oldest)
