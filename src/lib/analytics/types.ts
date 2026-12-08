@@ -76,10 +76,11 @@ export interface AiAdRecommendation {
 }
 
 export type LeadIntentStage =
-  | 'ready_to_convert'   // 🔥 High Intent - Ready to Convert (Needs Human Touch Call)
-  | 'fees_hesitation'    // ⚠️ Price / Fees Hesitation (High Opportunity)
-  | 'clinic_opportunity' // 🏥 Clinic Visit Interest (Near Branch)
-  | 'awareness_only'     // 💡 General Awareness / Low Priority
+  | 'ready_to_convert'   // 🔥 High Intent - Symptoms / Reports / Booking Details shared
+  | 'fees_hesitation'    // ⚠️ Price / Fees Hesitation (High Convert)
+  | 'clinic_opportunity' // 🏥 Clinic Visit Interest / Asked Clinic Location
+  | 'awareness_only'     // 💡 General Info Only (Engaged without booking/symptom intent)
+  | 'ad_click_no_reply'  // 👆 Ad Button Click Only (Zero follow-up reply after greeting)
   | 'booked';            // ✅ Booking Confirmed
 
 export interface LeadAiAnalysis {
@@ -134,6 +135,8 @@ export interface AnalyticsSummary {
   fees_hesitation_count: number;
   clinic_opportunity_count: number;
   awareness_only_count: number;
+  ad_click_no_reply_count: number;
+  high_convert_count: number;
   ad_performance: AdPerformanceItem[];
   health_concerns: HealthConcernItem[];
   gender_stats: GenderStats;

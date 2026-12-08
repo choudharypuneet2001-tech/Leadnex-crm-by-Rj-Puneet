@@ -675,7 +675,7 @@ describe('Conversation history extraction helpers', () => {
     h.state.conv = { assigned_agent_id: null, ai_autoreply_disabled: false, ai_reply_count: 0 }
     h.loadAiConfig.mockResolvedValue(aiConfig({ autoReplyEnabled: true, systemPrompt: null }))
     h.buildConversationContext.mockResolvedValue([
-      { role: 'user', content: 'Aaj 4 baje book kar do' },
+      { role: 'user', content: '15 November 2026 4 baje book kar do' },
     ])
     h.retrieveKnowledge.mockResolvedValue([])
     h.generateReply.mockResolvedValue({

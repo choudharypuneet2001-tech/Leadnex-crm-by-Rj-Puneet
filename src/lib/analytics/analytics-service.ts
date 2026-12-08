@@ -392,6 +392,12 @@ export function getBookingWebsiteStatus(b?: Booking | null): 'done' | 'pending' 
 /**
  * Core computation engine for Analytics.
  */
+export interface ConversationCustomerChatStats {
+  customerMessageCount: number;
+  customerMessagesText: string;
+  hasMediaOrReport: boolean;
+}
+
 export function computeAnalytics(
   contacts: Contact[],
   bookings: Booking[],
@@ -403,7 +409,8 @@ export function computeAnalytics(
     created_at?: string;
     last_message_text?: string | null;
     last_message_at?: string | null;
-  }[]
+  }[],
+  customerChatStats?: Record<string, ConversationCustomerChatStats>
 ): AnalyticsSummary {
   const { from, to, label: date_range_label } = resolveDateRange(filter);
 
@@ -479,7 +486,15 @@ export function computeAnalytics(
     const effectiveCity = c.city || matchingBooking?.city || null;
     const effectiveAdName = c.ad_name || matchingBooking?.ad_name || null;
     const effectiveAdId = c.ad_id || matchingBooking?.ad_id || null;
-    const effectiveConcern = matchingBooking?.health_concern || c.ad_body || c.ad_name || null;
+    const chatStats = conv?.id && customerChatStats ? customerChatStats[conv.id] : undefined;
+    const effectiveConcern =
+      matchingBooking?.health_concern ||
+      (chatStats?.customerMessagesText && chatStats.customerMessagesText.length > 0
+        ? `${chatStats.customerMessagesText} ${c.ad_body || c.ad_name || ''}`
+        : null) ||
+      c.ad_body ||
+      c.ad_name ||
+      null;
     const classified = classifyHealthConcern(effectiveConcern);
     const gender = detectLeadGender(effectiveName);
 
@@ -494,6 +509,9 @@ export function computeAnalytics(
       hasBooking: !!matchingBooking,
       bookingStatus: matchingBooking?.status,
       lastMessageText: conv?.last_message_text || matchingBooking?.notes || null,
+      customerMessageCount: chatStats?.customerMessageCount,
+      customerMessagesText: chatStats?.customerMessagesText || null,
+      hasMediaOrReport: chatStats?.hasMediaOrReport,
     });
 
     const firstMessageAt = getLeadFirstMessageAt(c);
@@ -866,6 +884,11 @@ export function computeAnalytics(
   const awareness_only_count = allLeads.filter(
     (l) => l.ai_analysis?.intent_stage === 'awareness_only'
   ).length;
+  const ad_click_no_reply_count = allLeads.filter(
+    (l) => l.ai_analysis?.intent_stage === 'ad_click_no_reply'
+  ).length;
+  const high_convert_count =
+    ready_to_convert_count + clinic_opportunity_count + fees_hesitation_count;
 
   return {
     total_leads,
@@ -881,6 +904,8 @@ export function computeAnalytics(
     fees_hesitation_count,
     clinic_opportunity_count,
     awareness_only_count,
+    ad_click_no_reply_count,
+    high_convert_count,
     ad_performance,
     health_concerns,
     gender_stats,

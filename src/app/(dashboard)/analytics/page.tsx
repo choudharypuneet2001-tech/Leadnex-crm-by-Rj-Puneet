@@ -37,6 +37,7 @@ import {
   Clock,
   Calendar,
   Globe,
+  MousePointerClick,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -979,14 +980,19 @@ export default function AnalyticsPage() {
                 AI ne chat analyze karke bataya ki kin leads ko call karne par booking confirm ho sakti hai
               </CardDescription>
             </div>
-            <Badge className="bg-purple-100 text-purple-800 border-purple-200 self-start sm:self-auto">
-              Auto-Analyzed by AI
-            </Badge>
+            <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+              <Badge className="bg-rose-100 text-rose-800 border-rose-200 font-semibold">
+                🔥 High Convert: {summary?.high_convert_count || 0}
+              </Badge>
+              <Badge className="bg-purple-100 text-purple-800 border-purple-200">
+                Auto-Analyzed by AI
+              </Badge>
+            </div>
           </div>
         </CardHeader>
 
         <CardContent className="p-5 pt-1">
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
             {/* 1. Ready to Convert */}
             <div
               onClick={() =>
@@ -1043,7 +1049,7 @@ export default function AnalyticsPage() {
               </div>
             </div>
 
-            {/* 3. Clinic Opportunity */}
+            {/* 3. Clinic Opportunity / Direct Visit */}
             <div
               onClick={() =>
                 setIntentFilter(intentFilter === 'clinic_opportunity' ? 'all' : 'clinic_opportunity')
@@ -1057,14 +1063,14 @@ export default function AnalyticsPage() {
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-emerald-800 uppercase flex items-center gap-1.5">
                   <Building2 className="h-3.5 w-3.5 text-emerald-600" />
-                  Clinic Pitch
+                  Clinic Visit / Loc
                 </span>
                 <Badge className="bg-emerald-600 text-white font-bold text-xs px-2">
                   {summary?.clinic_opportunity_count || 0}
                 </Badge>
               </div>
               <p className="text-xs text-slate-600 mt-2 font-medium">
-                Clinic branch ke paas hain — Nadi parikshan aur clinic par direct milne ki suvidha pitch karein.
+                High Convert — Clinic location maangi ya sidha clinic visit karne ke liye bola (no booking yet).
               </p>
               <div className="mt-2 text-[11px] text-emerald-700 font-semibold flex items-center gap-1">
                 Click to view leads <ChevronRight className="h-3 w-3" />
@@ -1092,9 +1098,37 @@ export default function AnalyticsPage() {
                 </Badge>
               </div>
               <p className="text-xs text-slate-600 mt-2 font-medium">
-                Sirf general information ya hi-hello kiya, abhi tak symptoms share nahi kiye.
+                Sirf general jankari lene aaye — appointment nahi karwani thi aur symptoms/reports share nahi kiye.
               </p>
               <div className="mt-2 text-[11px] text-slate-600 font-semibold flex items-center gap-1">
+                Click to view leads <ChevronRight className="h-3 w-3" />
+              </div>
+            </div>
+
+            {/* 5. Ad Click — No Reply (1-Tap Drop-off) */}
+            <div
+              onClick={() =>
+                setIntentFilter(intentFilter === 'ad_click_no_reply' ? 'all' : 'ad_click_no_reply')
+              }
+              className={`cursor-pointer rounded-xl p-4 border transition-all ${
+                intentFilter === 'ad_click_no_reply'
+                  ? 'border-sky-600 bg-sky-100/80 shadow-md ring-2 ring-sky-400'
+                  : 'border-sky-200 bg-white hover:border-sky-300 hover:shadow-xs'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-sky-800 uppercase flex items-center gap-1.5">
+                  <MousePointerClick className="h-3.5 w-3.5 text-sky-600" />
+                  Ad Click — No Reply
+                </span>
+                <Badge className="bg-sky-600 text-white font-bold text-xs px-2">
+                  {summary?.ad_click_no_reply_count || 0}
+                </Badge>
+              </div>
+              <p className="text-xs text-slate-600 mt-2 font-medium">
+                Ad button tap karke pehla message bheja par AI greeting ke baad koi reply nahi diya.
+              </p>
+              <div className="mt-2 text-[11px] text-sky-700 font-semibold flex items-center gap-1">
                 Click to view leads <ChevronRight className="h-3 w-3" />
               </div>
             </div>
@@ -1298,8 +1332,9 @@ export default function AnalyticsPage() {
               { key: 'all', label: 'All Leads' },
               { key: 'ready_to_convert', label: '🔥 Ready to Convert' },
               { key: 'fees_hesitation', label: '⚠️ Fees Hesitation' },
-              { key: 'clinic_opportunity', label: '🏥 Clinic Pitch' },
+              { key: 'clinic_opportunity', label: '🏥 Clinic Visit / Loc' },
               { key: 'awareness_only', label: '💡 Awareness Only' },
+              { key: 'ad_click_no_reply', label: '👆 Ad Click — No Reply' },
               { key: 'booked', label: '✅ Booked Only' },
             ].map((tab) => (
               <Button
@@ -1347,6 +1382,7 @@ export default function AnalyticsPage() {
                   const isReady = stage === 'ready_to_convert';
                   const isFees = stage === 'fees_hesitation';
                   const isClinic = stage === 'clinic_opportunity';
+                  const isAdNoReply = stage === 'ad_click_no_reply';
                   const isBooked = lead.has_booking;
 
                   const targetContactId = lead.contact_id || lead.id;
@@ -1518,7 +1554,11 @@ export default function AnalyticsPage() {
                           </Badge>
                         ) : isClinic ? (
                           <Badge className="bg-emerald-100 text-emerald-800 border-emerald-300 font-semibold">
-                            🏥 Clinic Near Branch
+                            🏥 Clinic Visit / Loc
+                          </Badge>
+                        ) : isAdNoReply ? (
+                          <Badge className="bg-sky-100 text-sky-800 border-sky-300 font-semibold">
+                            👆 Ad Click — No Reply
                           </Badge>
                         ) : (
                           <Badge variant="secondary" className="text-slate-600">

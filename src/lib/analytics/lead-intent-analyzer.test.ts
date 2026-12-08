@@ -63,7 +63,7 @@ describe('lead-intent-analyzer', () => {
     expect(analysis.urgency).toBe('high');
   });
 
-  it('classifies lead as awareness_only when they only sent Hi/Hello from Meta Ad without sharing symptoms', () => {
+  it('classifies lead as ad_click_no_reply when they only sent Hi/Hello or ad button tap from Meta Ad without replying after greeting', () => {
     const analysis = analyzeLeadIntent({
       name: 'Sidhu',
       phone: '+919813705930',
@@ -72,36 +72,81 @@ describe('lead-intent-analyzer', () => {
       adBody: 'Conceive Karne Mein Dikkat',
       concernCategory: 'Infertility & Conceiving (संतान प्राप्ति)',
       hasBooking: false,
+      customerMessageCount: 1,
+      customerMessagesText: 'Hi',
       lastMessageText: 'Hi',
     });
 
-    expect(analysis.intent_stage).toBe('awareness_only');
-    expect(analysis.intent_label).toContain('Just Hi-Hello');
-    expect(analysis.dropout_reason).toContain('Hi/Hello');
+    expect(analysis.intent_stage).toBe('ad_click_no_reply');
+    expect(analysis.intent_label).toContain('Ad Click — No Reply');
     expect(analysis.urgency).toBe('low');
   });
 
-  it('classifies lead as awareness_only when they only sent Namaste without symptoms', () => {
+  it('classifies one-tap ad button text like Others or PCOD with zero follow-up as ad_click_no_reply', () => {
     const analysis = analyzeLeadIntent({
       name: 'Ramesh',
       phone: '+919813705931',
       adName: 'सफेद पानी से जुड़ी समस्या? सही सलाह लें',
       concernCategory: 'White Discharge (सफेद पानी)',
       hasBooking: false,
-      lastMessageText: 'Hello sir, namaste',
+      customerMessageCount: 1,
+      customerMessagesText: 'PCOD',
+      lastMessageText: 'नमस्ते! Gynocci Femtech में आपका स्वागत है।',
     });
 
-    expect(analysis.intent_stage).toBe('awareness_only');
-    expect(analysis.intent_label).toContain('Just Hi-Hello');
+    expect(analysis.intent_stage).toBe('ad_click_no_reply');
+    expect(analysis.intent_label).toContain('Ad Click — No Reply');
   });
 
-  it('identifies awareness only for generic questions without symptoms', () => {
+  it('classifies leads who ask for clinic location or plan direct clinic visit as High Convert (clinic_opportunity)', () => {
+    const analysis = analyzeLeadIntent({
+      name: 'Meena',
+      phone: '+919813705932',
+      city: 'Patna',
+      hasBooking: false,
+      customerMessageCount: 2,
+      customerMessagesText: 'Patna clinic ki location bhejo | main sidha clinic jaungi kal',
+    });
+
+    expect(analysis.intent_stage).toBe('clinic_opportunity');
+    expect(analysis.intent_label).toContain('High Convert');
+    expect(analysis.urgency).toBe('high');
+  });
+
+  it('classifies leads who send report images or share booking details as High Convert (ready_to_convert)', () => {
+    const withReport = analyzeLeadIntent({
+      name: 'Kavita',
+      phone: '+919813705933',
+      city: 'Surat',
+      hasBooking: false,
+      customerMessageCount: 1,
+      customerMessagesText: '[Patient sent a report photo / image]',
+      hasMediaOrReport: true,
+    });
+    expect(withReport.intent_stage).toBe('ready_to_convert');
+    expect(withReport.urgency).toBe('high');
+
+    const withDetails = analyzeLeadIntent({
+      name: 'Pooja',
+      phone: '+919813705934',
+      city: 'Surat',
+      hasBooking: false,
+      customerMessageCount: 2,
+      customerMessagesText: '28 saal umar hai | kal morning appointment book kr do',
+    });
+    expect(withDetails.intent_stage).toBe('ready_to_convert');
+    expect(withDetails.urgency).toBe('high');
+  });
+
+  it('identifies awareness_only for general info chats without symptoms, reports, or booking intent', () => {
     const analysis = analyzeLeadIntent({
       name: 'Rajesh',
       phone: '+919876543214',
       city: 'Nagpur',
       hasBooking: false,
-      lastMessageText: 'kya haal hai',
+      customerMessageCount: 2,
+      customerMessagesText: 'aapka center kya karta hai | bas jankari chahiye thi',
+      lastMessageText: 'bas jankari chahiye thi',
     });
 
     expect(analysis.intent_stage).toBe('awareness_only');

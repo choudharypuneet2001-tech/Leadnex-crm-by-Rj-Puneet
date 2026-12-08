@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { getCurrentAccount } from '@/lib/auth/account';
 import { supabaseAdmin } from '@/lib/ai/admin-client';
 import { fetchAllParallel } from '@/lib/supabase/paginated-fetch';
-import { computeAnalytics } from '@/lib/analytics/analytics-service';
+import { computeAnalytics, type ConversationCustomerChatStats } from '@/lib/analytics/analytics-service';
 import type { AnalyticsDateRangePreset, DateRangeFilter } from '@/lib/analytics/types';
 import type { Booking, Contact } from '@/types';
 
@@ -39,7 +39,7 @@ export async function GET(request: Request) {
     const adminDb = ctx.accountId ? supabaseAdmin() : ctx.supabase;
     const accountId = ctx.accountId;
 
-    const [contactsData, bookingsData, convData, tagsData, notesData, contactTagsData] = await Promise.all([
+    const [contactsData, bookingsData, convData, tagsData, notesData, contactTagsData, customerMsgData] = await Promise.all([
       fetchAllParallel('contacts', (rangeFrom, rangeTo, withCount) => {
         let q = adminDb
           .from('contacts')
@@ -107,6 +107,26 @@ export async function GET(request: Request) {
           .select('contact_id, tag_id', withCount ? { count: 'exact' } : undefined)
           .range(rangeFrom, rangeTo);
       }),
+      fetchAllParallel<{ conversation_id: string; content_type: string | null; content_text: string | null }>(
+        'messages',
+        (rangeFrom, rangeTo, withCount) => {
+          const base = accountId
+            ? adminDb
+                .from('messages')
+                .select(
+                  'conversation_id, content_type, content_text, conversations!inner(account_id)',
+                  withCount ? { count: 'exact' } : undefined,
+                )
+                .eq('conversations.account_id', accountId)
+            : adminDb
+                .from('messages')
+                .select('conversation_id, content_type, content_text', withCount ? { count: 'exact' } : undefined);
+          return base
+            .eq('sender_type', 'customer')
+            .order('created_at', { ascending: true })
+            .range(rangeFrom, rangeTo);
+        },
+      ),
     ]);
 
     const contacts = (contactsData || []) as unknown as Contact[];
@@ -137,7 +157,30 @@ export async function GET(request: Request) {
       });
     }
 
-    const summary = computeAnalytics(contacts, bookings, filter, adFilter, conversations);
+    const customerChatStats: Record<string, ConversationCustomerChatStats> = {};
+    for (const msg of customerMsgData || []) {
+      if (!msg.conversation_id) continue;
+      if (!customerChatStats[msg.conversation_id]) {
+        customerChatStats[msg.conversation_id] = {
+          customerMessageCount: 0,
+          customerMessagesText: '',
+          hasMediaOrReport: false,
+        };
+      }
+      const bucket = customerChatStats[msg.conversation_id];
+      bucket.customerMessageCount += 1;
+      if (msg.content_type === 'image' || msg.content_type === 'document') {
+        bucket.hasMediaOrReport = true;
+      }
+      const txt = (msg.content_text || '').trim();
+      if (txt) {
+        bucket.customerMessagesText = bucket.customerMessagesText
+          ? `${bucket.customerMessagesText} | ${txt}`
+          : txt;
+      }
+    }
+
+    const summary = computeAnalytics(contacts, bookings, filter, adFilter, conversations, customerChatStats);
 
     return NextResponse.json({
       success: true,
