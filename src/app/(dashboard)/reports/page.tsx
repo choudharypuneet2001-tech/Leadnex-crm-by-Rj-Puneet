@@ -606,7 +606,7 @@ export default function MisReportsPage() {
                   {summary.expected_appointments.toLocaleString()}
                 </div>
                 <div className="mt-1 text-[11px] text-muted-foreground">
-                  By Preferred Schedule
+                  Website Done + Schedule Date
                 </div>
               </CardContent>
             </Card>

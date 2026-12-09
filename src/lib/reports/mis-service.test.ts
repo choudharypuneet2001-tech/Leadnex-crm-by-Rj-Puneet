@@ -62,6 +62,14 @@ describe('MIS & Reports Engine', () => {
         notes: '[Website: DONE]\n[WebsiteDoneAt: 2026-12-06T08:00:00Z]\n[Outcome: CONVERTED]',
         health_concern: 'PCOD',
       }),
+      // System booking only (Website Pending) on c2 must NOT count in Expected Appointments
+      makeBooking({
+        id: 'b2',
+        contact_id: 'c2',
+        preferred_date: '9 December 2026',
+        notes: '[Website: PENDING]',
+        health_concern: 'Tubal Blockage',
+      }),
     ];
 
     const report = buildMisReport({
@@ -93,7 +101,7 @@ describe('MIS & Reports Engine', () => {
     expect(report.summary.called_leads).toBe(2);
     expect(report.summary.call_confirmed).toBe(1);
     expect(report.summary.call_not_connected).toBe(1);
-    expect(report.summary.system_bookings).toBe(1);
+    expect(report.summary.system_bookings).toBe(2);
     expect(report.summary.expected_appointments).toBe(1);
     expect(report.summary.website_bookings).toBe(1);
     expect(report.summary.visited_patients).toBe(1);
@@ -110,10 +118,12 @@ describe('MIS & Reports Engine', () => {
     const day05 = report.daily_breakdown.find((d) => d.date_ymd === '2026-12-05');
     const day06 = report.daily_breakdown.find((d) => d.date_ymd === '2026-12-06');
     const day08 = report.daily_breakdown.find((d) => d.date_ymd === '2026-12-08');
+    const day09 = report.daily_breakdown.find((d) => d.date_ymd === '2026-12-09');
     expect(day05?.total_leads).toBe(1);
     expect(day05?.website_bookings).toBe(0);
     expect(day06?.website_bookings).toBe(1);
     expect(day08?.expected_appointments).toBe(1);
+    expect(day09?.expected_appointments ?? 0).toBe(0);
 
     // AI chat message disease detection on c2 -> Tubal Blockage
     const c2Row = report.leads.find((l) => l.id === 'c2');

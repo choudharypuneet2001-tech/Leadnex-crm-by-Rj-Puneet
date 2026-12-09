@@ -658,7 +658,10 @@ export function buildMisReport(args: {
     }
 
     const expectedAppointmentDateYmd =
-      booking && booking.status !== 'cancelled' && booking.preferred_date
+      booking &&
+      booking.status !== 'cancelled' &&
+      hasWebsiteBooking &&
+      booking.preferred_date
         ? normalizeDateStringToYMD(booking.preferred_date)
         : null;
 
