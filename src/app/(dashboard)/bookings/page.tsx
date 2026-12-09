@@ -1488,33 +1488,58 @@ export default function BookingsPage() {
   ) => {
     e?.stopPropagation();
     try {
+      const nowIso = new Date().toISOString();
+      const b = bookings.find((item) => item.id === bookingId);
+      const strippedNotes = (b?.notes || '')
+        .replace(/\[Website:\s*(DONE|PENDING)\]/gi, '')
+        .replace(/\[WebsiteDoneAt:\s*[^\]]+\]/gi, '')
+        .trim();
+      const doneStamp = newStatus === 'done' ? `[WebsiteDoneAt: ${nowIso}]` : '';
+      const updatedNotesWithStamp = [strippedNotes, doneStamp].filter(Boolean).join('\n').trim();
+
       const { error } = await supabase
         .from('bookings')
         .update({
           website_status: newStatus,
-          updated_at: new Date().toISOString(),
+          notes: updatedNotesWithStamp || null,
+          updated_at: nowIso,
         })
         .eq('id', bookingId);
 
+      let persistedNotes = updatedNotesWithStamp;
       if (error) {
         console.warn('Direct column update failed, checking notes fallback:', error);
-        const b = bookings.find((item) => item.id === bookingId);
         const prefix = `[Website: ${newStatus.toUpperCase()}]`;
-        const cleanNotes = (b?.notes || '')
-          .replace(/\[Website:\s*(DONE|PENDING)\]/gi, '')
-          .trim();
-        const updatedNotes = `${prefix} ${cleanNotes}`.trim();
+        persistedNotes = [prefix, doneStamp, strippedNotes].filter(Boolean).join(' ').trim();
         await supabase
           .from('bookings')
-          .update({ notes: updatedNotes, updated_at: new Date().toISOString() })
+          .update({ notes: persistedNotes, updated_at: nowIso })
           .eq('id', bookingId);
       }
 
       setBookings((prev) =>
-        prev.map((b) => (b.id === bookingId ? { ...b, website_status: newStatus } : b))
+        prev.map((item) =>
+          item.id === bookingId
+            ? {
+                ...item,
+                website_status: newStatus,
+                notes: persistedNotes || null,
+                updated_at: nowIso,
+              }
+            : item
+        )
       );
       if (selectedBooking?.id === bookingId) {
-        setSelectedBooking((prev) => (prev ? { ...prev, website_status: newStatus } : null));
+        setSelectedBooking((prev) =>
+          prev
+            ? {
+                ...prev,
+                website_status: newStatus,
+                notes: persistedNotes || null,
+                updated_at: nowIso,
+              }
+            : null
+        );
       }
       toast.success(
         `Website Status: ${newStatus === 'done' ? 'Done (Website par live)' : 'Pending (Website par dalna baaki)'}`
@@ -1643,7 +1668,11 @@ export default function BookingsPage() {
         const queryId = `GYN-${Math.floor(1000 + Math.random() * 9000)}`;
 
         // 3. Prepare notes with metadata
-        const metaPrefix = `[Website: ${values.websiteStatus.toUpperCase()}] [Outcome: ${values.visitOutcome.toUpperCase()}]`;
+        const doneAtMeta =
+          values.websiteStatus === 'done'
+            ? ` [WebsiteDoneAt: ${new Date().toISOString()}]`
+            : '';
+        const metaPrefix = `[Website: ${values.websiteStatus.toUpperCase()}] [Outcome: ${values.visitOutcome.toUpperCase()}]${doneAtMeta}`;
         const combinedNotes = values.notes.trim() ? `${metaPrefix} ${values.notes.trim()}` : metaPrefix;
 
         const payload: Record<string, any> = {

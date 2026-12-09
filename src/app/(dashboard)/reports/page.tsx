@@ -6,7 +6,9 @@ import {
   Building2,
   Calendar,
   CalendarCheck,
+  CalendarClock,
   CheckSquare,
+  ChevronRight,
   Download,
   FileSpreadsheet,
   Globe,
@@ -14,7 +16,9 @@ import {
   MapPin,
   Megaphone,
   MessageSquare,
+  Phone,
   PhoneCall,
+  PhoneOff,
   RefreshCw,
   Search,
   Square,
@@ -26,6 +30,13 @@ import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { QuickInboxModal } from '@/components/shared/quick-inbox-modal';
 import type { AnalyticsDateRangePreset } from '@/lib/analytics/types';
@@ -73,6 +84,22 @@ export default function MisReportsPage() {
   const [leadSearch, setLeadSearch] = useState('');
   const [visibleLeadsLimit, setVisibleLeadsLimit] = useState(100);
   const [quickChatLead, setQuickChatLead] = useState<MisLeadRow | null>(null);
+
+  const [drilldownTarget, setDrilldownTarget] = useState<
+    | { type: 'date'; dateYmd: string; label: string }
+    | { type: 'employee'; name: string }
+    | { type: 'location'; location: string }
+    | { type: 'disease'; category: string }
+    | { type: 'ad'; adName: string }
+    | null
+  >(null);
+  const [drilldownDateMode, setDrilldownDateMode] = useState<
+    'first_message' | 'expected_appointments' | 'website_done'
+  >('first_message');
+  const [drilldownStatusFilter, setDrilldownStatusFilter] = useState<
+    'all' | 'attended' | 'called' | 'uncalled' | 'booked'
+  >('all');
+  const [drilldownSearch, setDrilldownSearch] = useState('');
 
   const fetchReport = useCallback(async () => {
     try {
@@ -178,6 +205,113 @@ export default function MisReportsPage() {
     () => filteredLeads.slice(0, visibleLeadsLimit),
     [filteredLeads, visibleLeadsLimit],
   );
+
+  // Unified pool combining scoped leads + cross-date expected appointments / website-done leads
+  const combinedDrilldownPool = useMemo(() => {
+    if (!report) return [];
+    const seen = new Set<string>();
+    const pool: MisLeadRow[] = [];
+    for (const l of report.leads) {
+      if (!seen.has(l.id)) {
+        seen.add(l.id);
+        pool.push(l);
+      }
+    }
+    for (const l of report.extra_drilldown_leads || []) {
+      if (!seen.has(l.id)) {
+        seen.add(l.id);
+        pool.push(l);
+      }
+    }
+    return pool;
+  }, [report]);
+
+  const drilldownDateCounts = useMemo(() => {
+    if (!report || drilldownTarget?.type !== 'date') {
+      return { firstMessage: 0, expectedAppointments: 0, websiteDone: 0 };
+    }
+    const ymd = drilldownTarget.dateYmd;
+    let firstMessage = 0;
+    let expectedAppointments = 0;
+    let websiteDone = 0;
+    for (const l of report.leads) {
+      if (l.date_ymd === ymd) firstMessage++;
+    }
+    for (const l of combinedDrilldownPool) {
+      if (l.expected_appointment_date_ymd === ymd) expectedAppointments++;
+      if (l.has_website_booking && l.website_booking_date_ymd === ymd) websiteDone++;
+    }
+    return { firstMessage, expectedAppointments, websiteDone };
+  }, [report, combinedDrilldownPool, drilldownTarget]);
+
+  const drilldownBaseLeads = useMemo(() => {
+    if (!report || !drilldownTarget) return [];
+    if (drilldownTarget.type === 'date') {
+      const ymd = drilldownTarget.dateYmd;
+      if (drilldownDateMode === 'expected_appointments') {
+        return combinedDrilldownPool.filter((l) => l.expected_appointment_date_ymd === ymd);
+      }
+      if (drilldownDateMode === 'website_done') {
+        return combinedDrilldownPool.filter(
+          (l) => l.has_website_booking && l.website_booking_date_ymd === ymd,
+        );
+      }
+      // Default: first message from ad on that date
+      return report.leads.filter((l) => l.date_ymd === ymd);
+    }
+    if (drilldownTarget.type === 'employee') {
+      const targetEmp = drilldownTarget.name;
+      return report.leads.filter((l) =>
+        targetEmp === 'Unassigned / Not Attended Yet'
+          ? l.employees_attended.length === 0
+          : l.employees_attended.includes(targetEmp),
+      );
+    }
+    if (drilldownTarget.type === 'location') {
+      return report.leads.filter((l) => l.location === drilldownTarget.location);
+    }
+    if (drilldownTarget.type === 'disease') {
+      return report.leads.filter((l) => l.disease_category === drilldownTarget.category);
+    }
+    if (drilldownTarget.type === 'ad') {
+      return report.leads.filter((l) => l.ad_name === drilldownTarget.adName);
+    }
+    return [];
+  }, [report, combinedDrilldownPool, drilldownTarget, drilldownDateMode]);
+
+  const drilldownFilteredLeads = useMemo(() => {
+    let list = drilldownBaseLeads;
+    if (drilldownStatusFilter === 'attended') {
+      list = list.filter((l) => l.was_attended);
+    } else if (drilldownStatusFilter === 'called') {
+      list = list.filter((l) => l.was_called);
+    } else if (drilldownStatusFilter === 'uncalled') {
+      list = list.filter((l) => l.was_uncalled);
+    } else if (drilldownStatusFilter === 'booked') {
+      list = list.filter((l) => l.has_system_booking);
+    }
+    const q = drilldownSearch.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (l) =>
+        l.name.toLowerCase().includes(q) ||
+        l.phone.toLowerCase().includes(q) ||
+        l.location.toLowerCase().includes(q) ||
+        l.ad_name.toLowerCase().includes(q) ||
+        l.disease_category.toLowerCase().includes(q) ||
+        l.employees_attended.some((e) => e.toLowerCase().includes(q)),
+    );
+  }, [drilldownBaseLeads, drilldownStatusFilter, drilldownSearch]);
+
+  const openDrilldown = (
+    target: NonNullable<typeof drilldownTarget>,
+    dateMode: 'first_message' | 'expected_appointments' | 'website_done' = 'first_message',
+  ) => {
+    setDrilldownTarget(target);
+    setDrilldownDateMode(dateMode);
+    setDrilldownStatusFilter('all');
+    setDrilldownSearch('');
+  };
 
   const summary = report?.summary;
 
@@ -401,7 +535,7 @@ export default function MisReportsPage() {
       ) : summary && report ? (
         <>
           {/* Summary KPI Strip */}
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-3">
             <Card>
               <CardContent className="p-4">
                 <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
@@ -418,14 +552,29 @@ export default function MisReportsPage() {
             <Card>
               <CardContent className="p-4">
                 <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
-                  <span>CALLED LEADS</span>
+                  <span>ATTENDED</span>
+                  <UserCheck className="h-4 w-4 text-violet-600" />
+                </div>
+                <div className="mt-2 text-2xl font-bold text-violet-600">
+                  {summary.attended_leads.toLocaleString()}
+                </div>
+                <div className="mt-1 text-[11px] text-muted-foreground">
+                  Tag / Note / Human Reply
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardContent className="p-4">
+                <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
+                  <span>CALLED / UNCALLED</span>
                   <PhoneCall className="h-4 w-4 text-sky-600" />
                 </div>
                 <div className="mt-2 text-2xl font-bold text-sky-600">
                   {summary.called_leads.toLocaleString()}
                 </div>
-                <div className="mt-1 text-[11px] text-muted-foreground">
-                  {summary.uncalled_leads.toLocaleString()} pending call
+                <div className="mt-1 text-[11px] text-rose-600 font-medium">
+                  {summary.uncalled_leads.toLocaleString()} Uncalled
                 </div>
               </CardContent>
             </Card>
@@ -450,6 +599,21 @@ export default function MisReportsPage() {
             <Card>
               <CardContent className="p-4">
                 <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
+                  <span>EXPECTED APPTS</span>
+                  <CalendarClock className="h-4 w-4 text-teal-600" />
+                </div>
+                <div className="mt-2 text-2xl font-bold text-teal-600">
+                  {summary.expected_appointments.toLocaleString()}
+                </div>
+                <div className="mt-1 text-[11px] text-muted-foreground">
+                  By Preferred Schedule
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardContent className="p-4">
+                <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
                   <span>WEBSITE BOOKINGS</span>
                   <Globe className="h-4 w-4 text-indigo-600" />
                 </div>
@@ -457,7 +621,7 @@ export default function MisReportsPage() {
                   {summary.website_bookings.toLocaleString()}
                 </div>
                 <div className="mt-1 text-[11px] text-muted-foreground">
-                  Marked Website Done
+                  By Website Done Date
                 </div>
               </CardContent>
             </Card>
@@ -480,7 +644,10 @@ export default function MisReportsPage() {
 
           {/* Call Outcome Quick Breakdown */}
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="font-semibold text-muted-foreground">Call Breakdown:</span>
+            <span className="font-semibold text-muted-foreground">Call &amp; Attend Breakdown:</span>
+            <Badge variant="outline" className="bg-violet-500/10 text-violet-700 dark:text-violet-300 border-violet-500/30">
+              Attended: {summary.attended_leads}
+            </Badge>
             <Badge variant="outline" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30">
               Confirmed: {summary.call_confirmed}
             </Badge>
@@ -493,8 +660,8 @@ export default function MisReportsPage() {
             <Badge variant="outline" className="bg-slate-500/10 text-slate-700 dark:text-slate-300 border-slate-500/30">
               Not Interested: {summary.call_not_interested}
             </Badge>
-            <Badge variant="outline" className="bg-muted text-muted-foreground">
-              Uncalled: {summary.uncalled_leads}
+            <Badge variant="outline" className="bg-red-500/10 text-red-700 dark:text-red-300 border-red-500/30">
+              Uncalled (No Tag/Note): {summary.uncalled_leads}
             </Badge>
           </div>
 
@@ -532,9 +699,9 @@ export default function MisReportsPage() {
           {activeTab === 'daily' && (
             <Card>
               <CardHeader className="pb-2">
-                <CardTitle className="text-base">Day-by-Day Leads, Calls, Bookings &amp; Visits</CardTitle>
+                <CardTitle className="text-base">Day-by-Day Leads, Attend, Calls, Bookings &amp; Visits</CardTitle>
                 <CardDescription className="text-xs">
-                  Daily performance history ({report.daily_breakdown.length} days)
+                  Kisi bhi date row par click karein us din ki saari leads, expected appointments aur website bookings dekhne ke liye ({report.daily_breakdown.length} days)
                 </CardDescription>
               </CardHeader>
               <CardContent className="overflow-x-auto">
@@ -543,8 +710,11 @@ export default function MisReportsPage() {
                     <tr className="border-b border-border text-left text-muted-foreground">
                       <th className="py-2.5 px-3 font-semibold">Date (IST)</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Total Leads</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Attend</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Called</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Uncalled</th>
                       <th className="py-2.5 px-3 font-semibold text-right">System Bookings</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Expected Appointments</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Website Bookings</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Visited</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Converted</th>
@@ -552,11 +722,24 @@ export default function MisReportsPage() {
                   </thead>
                   <tbody className="divide-y divide-border">
                     {report.daily_breakdown.map((d) => (
-                      <tr key={d.date_ymd} className="hover:bg-muted/40">
-                        <td className="py-2.5 px-3 font-medium">{d.label}</td>
+                      <tr
+                        key={d.date_ymd}
+                        onClick={() => openDrilldown({ type: 'date', dateYmd: d.date_ymd, label: d.label })}
+                        className="hover:bg-muted/60 cursor-pointer transition-colors group"
+                        title={`${d.label} ki leads kholne ke liye click karein`}
+                      >
+                        <td className="py-2.5 px-3 font-medium">
+                          <span className="inline-flex items-center gap-1.5 text-primary group-hover:underline">
+                            <span>{d.label}</span>
+                            <ChevronRight className="h-3.5 w-3.5 opacity-60 group-hover:opacity-100" />
+                          </span>
+                        </td>
                         <td className="py-2.5 px-3 text-right font-semibold">{d.total_leads}</td>
+                        <td className="py-2.5 px-3 text-right text-violet-600 font-medium">{d.attended_leads}</td>
                         <td className="py-2.5 px-3 text-right text-sky-600">{d.called_leads}</td>
+                        <td className="py-2.5 px-3 text-right text-rose-600">{d.uncalled_leads}</td>
                         <td className="py-2.5 px-3 text-right text-emerald-600 font-medium">{d.system_bookings}</td>
+                        <td className="py-2.5 px-3 text-right text-teal-600 font-semibold">{d.expected_appointments}</td>
                         <td className="py-2.5 px-3 text-right text-indigo-600 font-medium">{d.website_bookings}</td>
                         <td className="py-2.5 px-3 text-right text-amber-600">{d.visited_patients}</td>
                         <td className="py-2.5 px-3 text-right font-semibold">{d.converted_patients}</td>
@@ -572,9 +755,9 @@ export default function MisReportsPage() {
           {activeTab === 'employees' && (
             <Card>
               <CardHeader className="pb-2">
-                <CardTitle className="text-base">Employee-wise Lead &amp; Calling Performance</CardTitle>
+                <CardTitle className="text-base">Employee-wise Lead, Attend &amp; Calling Performance</CardTitle>
                 <CardDescription className="text-xs">
-                  Traced from Call Log tags (Call By ...), contact notes, and assigned chats
+                  Traced from Tags, Notes, Call Logs &amp; Human Agent Inbox Replies — row par click karke employee ki leads dekhein
                 </CardDescription>
               </CardHeader>
               <CardContent className="overflow-x-auto">
@@ -582,13 +765,15 @@ export default function MisReportsPage() {
                   <thead>
                     <tr className="border-b border-border text-left text-muted-foreground">
                       <th className="py-2.5 px-3 font-semibold">Employee Name</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Attended</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Attend</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Called</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Uncalled</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Confirmed</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Callback</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Not Connected</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Not Interested</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Sys Bookings</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Expected Appts</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Web Bookings</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Visited</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Converted</th>
@@ -596,16 +781,29 @@ export default function MisReportsPage() {
                   </thead>
                   <tbody className="divide-y divide-border">
                     {report.employee_performance.map((emp) => (
-                      <tr key={emp.employee_name} className="hover:bg-muted/40">
-                        <td className="py-2.5 px-3 font-semibold">{emp.employee_name}</td>
-                        <td className="py-2.5 px-3 text-right font-bold">{emp.leads_attended}</td>
+                      <tr
+                        key={emp.employee_name}
+                        onClick={() => openDrilldown({ type: 'employee', name: emp.employee_name })}
+                        className="hover:bg-muted/60 cursor-pointer transition-colors group"
+                      >
+                        <td className="py-2.5 px-3 font-semibold">
+                          <span className="inline-flex items-center gap-1 group-hover:text-primary group-hover:underline">
+                            <span>{emp.employee_name}</span>
+                            <ChevronRight className="h-3.5 w-3.5 opacity-40 group-hover:opacity-100" />
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-bold text-violet-600">{emp.leads_attended}</td>
                         <td className="py-2.5 px-3 text-right text-sky-600">{emp.called_leads}</td>
+                        <td className="py-2.5 px-3 text-right text-rose-600">{emp.uncalled_leads}</td>
                         <td className="py-2.5 px-3 text-right text-emerald-600">{emp.call_confirmed}</td>
                         <td className="py-2.5 px-3 text-right text-amber-600">{emp.call_callback}</td>
                         <td className="py-2.5 px-3 text-right text-rose-600">{emp.call_not_connected}</td>
                         <td className="py-2.5 px-3 text-right text-muted-foreground">{emp.call_not_interested}</td>
                         <td className="py-2.5 px-3 text-right font-medium text-emerald-700 dark:text-emerald-400">
                           {emp.system_bookings}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-semibold text-teal-600">
+                          {emp.expected_appointments}
                         </td>
                         <td className="py-2.5 px-3 text-right font-medium text-indigo-600">
                           {emp.website_bookings}
@@ -626,7 +824,7 @@ export default function MisReportsPage() {
               <CardHeader className="pb-2">
                 <CardTitle className="text-base">Location / City-wise Leads Breakdown</CardTitle>
                 <CardDescription className="text-xs">
-                  City detected from contact profile, clinic selection, ad campaign &amp; chat
+                  City detected from contact profile, clinic selection, ad campaign &amp; chat — click row to view leads
                 </CardDescription>
               </CardHeader>
               <CardContent className="overflow-x-auto">
@@ -635,19 +833,34 @@ export default function MisReportsPage() {
                     <tr className="border-b border-border text-left text-muted-foreground">
                       <th className="py-2.5 px-3 font-semibold">Location / City</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Total Leads</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Attend</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Called</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Uncalled</th>
                       <th className="py-2.5 px-3 font-semibold text-right">System Bookings</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Expected Appointments</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Website Bookings</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Visited</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
                     {report.location_breakdown.map((loc) => (
-                      <tr key={loc.location} className="hover:bg-muted/40">
-                        <td className="py-2.5 px-3 font-medium">{loc.location}</td>
+                      <tr
+                        key={loc.location}
+                        onClick={() => openDrilldown({ type: 'location', location: loc.location })}
+                        className="hover:bg-muted/60 cursor-pointer transition-colors group"
+                      >
+                        <td className="py-2.5 px-3 font-medium">
+                          <span className="inline-flex items-center gap-1 group-hover:text-primary group-hover:underline">
+                            <span>{loc.location}</span>
+                            <ChevronRight className="h-3.5 w-3.5 opacity-40 group-hover:opacity-100" />
+                          </span>
+                        </td>
                         <td className="py-2.5 px-3 text-right font-bold">{loc.total_leads}</td>
+                        <td className="py-2.5 px-3 text-right text-violet-600 font-medium">{loc.attended_leads}</td>
                         <td className="py-2.5 px-3 text-right text-sky-600">{loc.called_leads}</td>
+                        <td className="py-2.5 px-3 text-right text-rose-600">{loc.uncalled_leads}</td>
                         <td className="py-2.5 px-3 text-right text-emerald-600">{loc.system_bookings}</td>
+                        <td className="py-2.5 px-3 text-right text-teal-600 font-semibold">{loc.expected_appointments}</td>
                         <td className="py-2.5 px-3 text-right text-indigo-600">{loc.website_bookings}</td>
                         <td className="py-2.5 px-3 text-right text-amber-600">{loc.visited_patients}</td>
                       </tr>
@@ -664,7 +877,7 @@ export default function MisReportsPage() {
               <CardHeader className="pb-2">
                 <CardTitle className="text-base">AI Chats Disease / Bimari Breakdown</CardTitle>
                 <CardDescription className="text-xs">
-                  Analyzed across patient WhatsApp messages, ad copy, and booking health concerns
+                  Analyzed across patient WhatsApp messages, ad copy, and booking health concerns — click row to view leads
                 </CardDescription>
               </CardHeader>
               <CardContent className="overflow-x-auto">
@@ -674,15 +887,22 @@ export default function MisReportsPage() {
                       <th className="py-2.5 px-3 font-semibold">Disease / Health Concern</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Total Leads</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Share %</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Attend</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Called</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Uncalled</th>
                       <th className="py-2.5 px-3 font-semibold text-right">System Bookings</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Expected Appointments</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Website Bookings</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Visited</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
                     {report.disease_breakdown.map((dis) => (
-                      <tr key={dis.category} className="hover:bg-muted/40">
+                      <tr
+                        key={dis.category}
+                        onClick={() => openDrilldown({ type: 'disease', category: dis.category })}
+                        className="hover:bg-muted/60 cursor-pointer transition-colors group"
+                      >
                         <td className="py-2.5 px-3">
                           <div className="flex items-center gap-2">
                             <span
@@ -690,15 +910,20 @@ export default function MisReportsPage() {
                               style={{ backgroundColor: dis.color }}
                             />
                             <div>
-                              <div className="font-semibold">{dis.category}</div>
+                              <div className="font-semibold group-hover:text-primary group-hover:underline">
+                                {dis.category}
+                              </div>
                               <div className="text-[11px] text-muted-foreground">{dis.label_hi}</div>
                             </div>
                           </div>
                         </td>
                         <td className="py-2.5 px-3 text-right font-bold">{dis.total_leads}</td>
                         <td className="py-2.5 px-3 text-right">{dis.percentage}%</td>
+                        <td className="py-2.5 px-3 text-right text-violet-600 font-medium">{dis.attended_leads}</td>
                         <td className="py-2.5 px-3 text-right text-sky-600">{dis.called_leads}</td>
+                        <td className="py-2.5 px-3 text-right text-rose-600">{dis.uncalled_leads}</td>
                         <td className="py-2.5 px-3 text-right text-emerald-600">{dis.system_bookings}</td>
+                        <td className="py-2.5 px-3 text-right text-teal-600 font-semibold">{dis.expected_appointments}</td>
                         <td className="py-2.5 px-3 text-right text-indigo-600">{dis.website_bookings}</td>
                         <td className="py-2.5 px-3 text-right text-amber-600">{dis.visited_patients}</td>
                       </tr>
@@ -715,7 +940,7 @@ export default function MisReportsPage() {
               <CardHeader className="pb-2">
                 <CardTitle className="text-base">Meta Ads Attribution Report</CardTitle>
                 <CardDescription className="text-xs">
-                  Leads, calls, bookings, website confirmations &amp; top concern per Meta Ad campaign
+                  Leads, attend, calls, bookings, expected appointments &amp; website confirmations per Meta Ad — click row to view leads
                 </CardDescription>
               </CardHeader>
               <CardContent className="overflow-x-auto">
@@ -724,8 +949,11 @@ export default function MisReportsPage() {
                     <tr className="border-b border-border text-left text-muted-foreground">
                       <th className="py-2.5 px-3 font-semibold">Meta Ad Campaign</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Total Leads</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Attend</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Called</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Uncalled</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Sys Bookings</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Expected Appts</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Web Bookings</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Visited</th>
                       <th className="py-2.5 px-3 font-semibold">Top Disease</th>
@@ -734,9 +962,13 @@ export default function MisReportsPage() {
                   </thead>
                   <tbody className="divide-y divide-border">
                     {report.ad_breakdown.map((ad) => (
-                      <tr key={ad.ad_name} className="hover:bg-muted/40">
+                      <tr
+                        key={ad.ad_name}
+                        onClick={() => openDrilldown({ type: 'ad', adName: ad.ad_name })}
+                        className="hover:bg-muted/60 cursor-pointer transition-colors group"
+                      >
                         <td className="py-2.5 px-3">
-                          <div className="font-semibold">{ad.ad_name}</div>
+                          <div className="font-semibold group-hover:text-primary group-hover:underline">{ad.ad_name}</div>
                           {ad.ad_id && (
                             <div className="text-[10px] font-mono text-muted-foreground">
                               ID: {ad.ad_id}
@@ -744,8 +976,11 @@ export default function MisReportsPage() {
                           )}
                         </td>
                         <td className="py-2.5 px-3 text-right font-bold">{ad.total_leads}</td>
+                        <td className="py-2.5 px-3 text-right text-violet-600 font-medium">{ad.attended_leads}</td>
                         <td className="py-2.5 px-3 text-right text-sky-600">{ad.called_leads}</td>
+                        <td className="py-2.5 px-3 text-right text-rose-600">{ad.uncalled_leads}</td>
                         <td className="py-2.5 px-3 text-right text-emerald-600">{ad.system_bookings}</td>
+                        <td className="py-2.5 px-3 text-right text-teal-600 font-semibold">{ad.expected_appointments}</td>
                         <td className="py-2.5 px-3 text-right text-indigo-600">{ad.website_bookings}</td>
                         <td className="py-2.5 px-3 text-right text-amber-600">{ad.visited_patients}</td>
                         <td className="py-2.5 px-3">{ad.top_disease}</td>
@@ -823,17 +1058,27 @@ export default function MisReportsPage() {
                         </td>
                         <td className="py-2.5 px-3">
                           <div className="flex flex-wrap gap-1">
+                            {l.was_attended && (
+                              <Badge className="bg-violet-600 text-white text-[10px]">
+                                Attended
+                              </Badge>
+                            )}
                             <Badge variant="outline" className="text-[10px]">
-                              {l.was_called ? `Called (${l.call_status})` : 'Not Called'}
+                              {l.was_called ? `Called (${l.call_status})` : 'Uncalled'}
                             </Badge>
                             {l.has_system_booking && (
                               <Badge className="bg-emerald-600 text-white text-[10px]">
                                 Sys Booked
                               </Badge>
                             )}
+                            {l.expected_appointment_date_ymd && (
+                              <Badge variant="outline" className="border-teal-500/40 text-teal-700 dark:text-teal-300 text-[10px]">
+                                Appt: {l.expected_appointment_date_ymd}
+                              </Badge>
+                            )}
                             {l.has_website_booking && (
                               <Badge className="bg-indigo-600 text-white text-[10px]">
-                                Web Done
+                                Web Done{l.website_booking_date_ymd ? ` (${l.website_booking_date_ymd})` : ''}
                               </Badge>
                             )}
                             {l.was_visited && (
@@ -880,6 +1125,210 @@ export default function MisReportsPage() {
           )}
         </>
       ) : null}
+
+      {/* Drill-down Leads Dialog (clickable Date / Employee / Location / Disease / Ad rows) */}
+      <Dialog
+        open={!!drilldownTarget}
+        onOpenChange={(isOpen) => {
+          if (!isOpen) setDrilldownTarget(null);
+        }}
+      >
+        <DialogContent className="max-w-5xl max-h-[88vh] flex flex-col p-0 gap-0 overflow-hidden">
+          <DialogHeader className="px-5 py-4 border-b border-border bg-muted/20">
+            <DialogTitle className="text-base flex items-center gap-2">
+              <Calendar className="h-4 w-4 text-primary" />
+              <span>
+                {drilldownTarget?.type === 'date'
+                  ? `Leads & Bookings for ${drilldownTarget.label} (${drilldownTarget.dateYmd})`
+                  : drilldownTarget?.type === 'employee'
+                    ? `Employee Leads — ${drilldownTarget.name}`
+                    : drilldownTarget?.type === 'location'
+                      ? `Location Leads — ${drilldownTarget.location}`
+                      : drilldownTarget?.type === 'disease'
+                        ? `Disease Leads — ${drilldownTarget.category}`
+                        : drilldownTarget?.type === 'ad'
+                          ? `Meta Ad Leads — ${drilldownTarget.adName}`
+                          : 'Leads Details'}
+              </span>
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              {drilldownTarget?.type === 'date'
+                ? 'First Message Leads track karte hain jis din patient ne ad se pehla WhatsApp message bheja'
+                : 'Showing matching leads in current date range'}
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="px-5 py-3 border-b border-border space-y-2.5 bg-background">
+            {drilldownTarget?.type === 'date' && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={drilldownDateMode === 'first_message' ? 'default' : 'outline'}
+                  onClick={() => setDrilldownDateMode('first_message')}
+                  className="h-7 text-xs cursor-pointer"
+                >
+                  First Message Leads ({drilldownDateCounts.firstMessage})
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={drilldownDateMode === 'expected_appointments' ? 'default' : 'outline'}
+                  onClick={() => setDrilldownDateMode('expected_appointments')}
+                  className="h-7 text-xs cursor-pointer"
+                >
+                  Expected Appointments ({drilldownDateCounts.expectedAppointments})
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={drilldownDateMode === 'website_done' ? 'default' : 'outline'}
+                  onClick={() => setDrilldownDateMode('website_done')}
+                  className="h-7 text-xs cursor-pointer"
+                >
+                  Website Bookings Done ({drilldownDateCounts.websiteDone})
+                </Button>
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: 'all' as const, label: `All (${drilldownBaseLeads.length})` },
+                  { id: 'attended' as const, label: 'Attended' },
+                  { id: 'called' as const, label: 'Called' },
+                  { id: 'uncalled' as const, label: 'Uncalled' },
+                  { id: 'booked' as const, label: 'Sys Booked' },
+                ].map((pill) => (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    onClick={() => setDrilldownStatusFilter(pill.id)}
+                    className={`rounded-full px-2.5 py-1 text-[11px] font-medium border cursor-pointer transition-colors ${
+                      drilldownStatusFilter === pill.id
+                        ? 'bg-primary text-primary-foreground border-primary'
+                        : 'bg-background text-muted-foreground border-border hover:bg-muted'
+                    }`}
+                  >
+                    {pill.label}
+                  </button>
+                ))}
+              </div>
+              <div className="relative w-full sm:w-64">
+                <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+                <Input
+                  value={drilldownSearch}
+                  onChange={(e) => setDrilldownSearch(e.target.value)}
+                  placeholder="Search patient, phone, ad, city..."
+                  className="h-8 pl-8 text-xs"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto px-5 py-3">
+            {drilldownFilteredLeads.length === 0 ? (
+              <div className="flex flex-col items-center justify-center py-12 text-center text-muted-foreground text-xs gap-1">
+                <PhoneOff className="h-6 w-6 opacity-50 mb-1" />
+                <span>Is filter mein koi matching lead nahi mili.</span>
+              </div>
+            ) : (
+              <table className="w-full text-xs">
+                <thead className="sticky top-0 bg-background z-10 border-b border-border">
+                  <tr className="text-left text-muted-foreground">
+                    <th className="py-2 pr-3 font-semibold">Patient &amp; Phone</th>
+                    <th className="py-2 px-2 font-semibold">Location &amp; Ad</th>
+                    <th className="py-2 px-2 font-semibold">Disease</th>
+                    <th className="py-2 px-2 font-semibold">Attended By</th>
+                    <th className="py-2 px-2 font-semibold">Status &amp; Schedule</th>
+                    <th className="py-2 pl-2 font-semibold text-right">Inbox</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {drilldownFilteredLeads.map((l) => (
+                    <tr key={l.id} className="hover:bg-muted/40">
+                      <td className="py-2.5 pr-3">
+                        <div className="font-semibold">{l.name}</div>
+                        <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                          <a
+                            href={`tel:${l.phone}`}
+                            className="inline-flex items-center gap-1 hover:text-primary hover:underline"
+                          >
+                            <Phone className="h-3 w-3" />
+                            <span>{l.phone}</span>
+                          </a>
+                        </div>
+                        <div className="text-[10px] text-muted-foreground mt-0.5">
+                          Lead Date: {l.date_ymd}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-2">
+                        <div className="font-medium">{l.location}</div>
+                        <div className="text-[10px] text-muted-foreground max-w-[180px] truncate" title={l.ad_name}>
+                          {l.ad_name}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-2">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span
+                            className="h-2 w-2 rounded-full shrink-0"
+                            style={{ backgroundColor: l.disease_color }}
+                          />
+                          <span>{l.disease_category}</span>
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-2">
+                        {l.employees_attended.length > 0
+                          ? l.employees_attended.join(', ')
+                          : 'Unassigned'}
+                      </td>
+                      <td className="py-2.5 px-2">
+                        <div className="flex flex-wrap gap-1">
+                          {l.was_attended && (
+                            <Badge className="bg-violet-600 text-white text-[10px]">
+                              Attended
+                            </Badge>
+                          )}
+                          <Badge variant="outline" className="text-[10px]">
+                            {l.was_called ? `Called (${l.call_status})` : 'Uncalled'}
+                          </Badge>
+                          {l.has_system_booking && (
+                            <Badge className="bg-emerald-600 text-white text-[10px]">
+                              Sys Booked{l.booking_query_id ? ` #${l.booking_query_id}` : ''}
+                            </Badge>
+                          )}
+                          {l.expected_appointment_date_ymd && (
+                            <Badge variant="outline" className="border-teal-500/40 text-teal-700 dark:text-teal-300 text-[10px]">
+                              Appt: {l.preferred_date || l.expected_appointment_date_ymd}
+                            </Badge>
+                          )}
+                          {l.has_website_booking && (
+                            <Badge className="bg-indigo-600 text-white text-[10px]">
+                              Web Done ({l.website_booking_date_ymd})
+                            </Badge>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-2.5 pl-2 text-right">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setQuickChatLead(l)}
+                          className="h-7 px-2 text-xs text-primary cursor-pointer"
+                        >
+                          <MessageSquare className="h-3.5 w-3.5 mr-1" />
+                          Chat
+                        </Button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <QuickInboxModal
         open={!!quickChatLead}

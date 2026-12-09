@@ -206,6 +206,29 @@ export function formatPreferredScheduleInEnglish(
   return [datePart, timePart].filter(Boolean).join(' - ') || 'Flexible';
 }
 
+export function extractWebsiteDoneAtIso(b: Booking): string | null {
+  const noteMatch = (b.notes || '').match(/\[WebsiteDoneAt:\s*([^\]]+)\]/i);
+  if (noteMatch?.[1]) {
+    const raw = noteMatch[1].trim();
+    const d = new Date(raw);
+    if (!Number.isNaN(d.getTime())) return d.toISOString();
+  }
+  if (getEffectiveWebsiteStatus(b) === 'done') {
+    if (b.updated_at) return b.updated_at;
+    if (b.created_at) return b.created_at;
+  }
+  return null;
+}
+
+export function stripWebsiteMetadataMarkers(notesText: string | null | undefined): string {
+  if (!notesText) return '';
+  return notesText
+    .replace(/\[WebsiteDoneAt:\s*[^\]]+\]/gi, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export function getEffectiveWebsiteStatus(b: Booking): 'done' | 'pending' {
   if (b.website_status === 'done' || b.website_status === 'pending') {
     return b.website_status;
@@ -251,6 +274,9 @@ export function cleanPatientQueryNotes(notesText: string | null | undefined): st
       if (/^\[Website:\s*(DONE|PENDING)\]/i.test(trimmed)) {
         return false;
       }
+      if (/^\[WebsiteDoneAt:\s*[^\]]+\]/i.test(trimmed)) {
+        return false;
+      }
       return true;
     })
     .join('\n')
@@ -266,7 +292,7 @@ export function getCombinedBookingNotesForWebsite(b: Booking): string {
   const cleanedLines = cleanNotes
     .split('\n')
     .map((line) => {
-      const trimmed = line.trim();
+      const trimmed = line.replace(/\[WebsiteDoneAt:\s*[^\]]+\]/gi, '').trim();
       const match = trimmed.match(/^👤\s*(?:.*?\)\s*:|[^:]+:)\s*(.*)$/);
       return match ? match[1].trim() : trimmed;
     })

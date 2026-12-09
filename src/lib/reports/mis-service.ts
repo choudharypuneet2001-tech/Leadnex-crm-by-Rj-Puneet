@@ -6,8 +6,10 @@ import {
 } from '@/lib/analytics/analytics-service';
 import type { DateRangeFilter } from '@/lib/analytics/types';
 import {
+  extractWebsiteDoneAtIso,
   getEffectiveVisitOutcome,
   getEffectiveWebsiteStatus,
+  normalizeDateStringToYMD,
 } from '@/lib/bookings/booking-helpers';
 import type { Booking, Contact, Tag } from '@/types';
 
@@ -107,10 +109,18 @@ export interface MisLeadRow {
   disease_label_hi: string;
   disease_color: string;
   was_called: boolean;
+  was_uncalled: boolean;
+  was_attended: boolean;
+  has_human_reply: boolean;
   call_status: MisCallDisposition;
   employees_attended: string[];
   has_system_booking: boolean;
   has_website_booking: boolean;
+  website_booking_date_ymd: string | null;
+  expected_appointment_date_ymd: string | null;
+  preferred_date: string | null;
+  preferred_time: string | null;
+  booking_query_id: string | null;
   visit_outcome: 'converted' | 'non_converted' | 'not_visited' | 'pending_visit' | 'none';
   was_visited: boolean;
   tags: string[];
@@ -122,8 +132,11 @@ export interface MisDailyRow {
   date_ymd: string;
   label: string;
   total_leads: number;
+  attended_leads: number;
   called_leads: number;
+  uncalled_leads: number;
   system_bookings: number;
+  expected_appointments: number;
   website_bookings: number;
   visited_patients: number;
   converted_patients: number;
@@ -131,13 +144,16 @@ export interface MisDailyRow {
 
 export interface MisEmployeeRow {
   employee_name: string;
+  total_leads: number;
   leads_attended: number;
   called_leads: number;
+  uncalled_leads: number;
   call_confirmed: number;
   call_callback: number;
   call_not_connected: number;
   call_not_interested: number;
   system_bookings: number;
+  expected_appointments: number;
   website_bookings: number;
   visited_patients: number;
   converted_patients: number;
@@ -146,8 +162,11 @@ export interface MisEmployeeRow {
 export interface MisLocationRow {
   location: string;
   total_leads: number;
+  attended_leads: number;
   called_leads: number;
+  uncalled_leads: number;
   system_bookings: number;
+  expected_appointments: number;
   website_bookings: number;
   visited_patients: number;
 }
@@ -158,8 +177,11 @@ export interface MisDiseaseRow {
   color: string;
   total_leads: number;
   percentage: number;
+  attended_leads: number;
   called_leads: number;
+  uncalled_leads: number;
   system_bookings: number;
+  expected_appointments: number;
   website_bookings: number;
   visited_patients: number;
 }
@@ -168,8 +190,11 @@ export interface MisAdRow {
   ad_name: string;
   ad_id: string | null;
   total_leads: number;
+  attended_leads: number;
   called_leads: number;
+  uncalled_leads: number;
   system_bookings: number;
+  expected_appointments: number;
   website_bookings: number;
   visited_patients: number;
   top_disease: string;
@@ -178,6 +203,7 @@ export interface MisAdRow {
 
 export interface MisSummaryMetrics {
   total_leads: number;
+  attended_leads: number;
   called_leads: number;
   uncalled_leads: number;
   call_confirmed: number;
@@ -185,6 +211,7 @@ export interface MisSummaryMetrics {
   call_not_connected: number;
   call_not_interested: number;
   system_bookings: number;
+  expected_appointments: number;
   website_bookings: number;
   visited_patients: number;
   converted_patients: number;
@@ -203,6 +230,7 @@ export interface MisReportResult {
   disease_breakdown: MisDiseaseRow[];
   ad_breakdown: MisAdRow[];
   leads: MisLeadRow[];
+  extra_drilldown_leads: MisLeadRow[];
 }
 
 const KNOWN_LOCATIONS = [
@@ -382,12 +410,17 @@ function buildEmployeeCanonicalizer(profiles: MisProfileInput[]) {
   return { canonicalize, nameByProfileId };
 }
 
+const SYSTEM_AUTO_ONLY_TAGS = new Set(['booking pending', 'booking done']);
+
 function classifyCallStatusFromTagsAndNotes(
   tagNames: string[],
   notesCount: number,
   bookingNotes?: string | null,
 ): MisCallDisposition {
-  const lowerTags = tagNames.map((t) => t.toLowerCase());
+  const meaningfulTags = tagNames.filter(
+    (t) => !SYSTEM_AUTO_ONLY_TAGS.has(t.trim().toLowerCase()),
+  );
+  const lowerTags = meaningfulTags.map((t) => t.trim().toLowerCase());
 
   if (
     lowerTags.some(
@@ -425,7 +458,7 @@ function classifyCallStatusFromTagsAndNotes(
   if (lowerTags.some((t) => t === 'not connected' || t === 'call not connected')) {
     return 'not_connected';
   }
-  if (lowerTags.some((t) => t.startsWith('call by '))) {
+  if (lowerTags.length > 0) {
     return 'called_notes';
   }
   if (notesCount > 0 || (bookingNotes && bookingNotes.includes('👤'))) {
@@ -434,15 +467,21 @@ function classifyCallStatusFromTagsAndNotes(
   return 'not_called';
 }
 
+export interface MisHumanReplyInput {
+  hasReply: boolean;
+  senderIds: string[];
+}
+
 export function buildMisReport(args: {
   contacts: Contact[];
   bookings: Booking[];
   conversations: MisConversationInput[];
   tags: Tag[];
-  contactTags: { contact_id: string; tag_id: string }[];
+  contactTags: { contact_id: string; tag_id: string; created_at?: string | null }[];
   notes: MisNoteInput[];
   profiles: MisProfileInput[];
   customerChatByConvId?: Record<string, string>;
+  humanRepliesByConvId?: Record<string, MisHumanReplyInput>;
   filter: DateRangeFilter;
 }): MisReportResult {
   const {
@@ -454,11 +493,21 @@ export function buildMisReport(args: {
     notes,
     profiles,
     customerChatByConvId = {},
+    humanRepliesByConvId = {},
     filter,
   } = args;
 
   const { from, to, label: date_range_label } = resolveDateRange(filter);
   const { canonicalize, nameByProfileId } = buildEmployeeCanonicalizer(profiles);
+
+  const fromYmd = from ? toIstDateKey(from.toISOString()) : null;
+  const toYmd = to ? toIstDateKey(to.toISOString()) : null;
+  const isYmdInRange = (ymd: string | null): boolean => {
+    if (!ymd) return false;
+    if (fromYmd && ymd < fromYmd) return false;
+    if (toYmd && ymd > toYmd) return false;
+    return true;
+  };
 
   // Build O(1) lookup maps
   const convByContactId = new Map<string, MisConversationInput>();
@@ -472,12 +521,19 @@ export function buildMisReport(args: {
   for (const t of tags) tagById.set(t.id, t);
 
   const tagNamesByContactId = new Map<string, string[]>();
+  const websiteTagDateByContactId = new Map<string, string>();
   for (const ct of contactTags) {
     const tagObj = tagById.get(ct.tag_id);
     if (!tagObj) continue;
     const arr = tagNamesByContactId.get(ct.contact_id) ?? [];
     arr.push(tagObj.name);
     tagNamesByContactId.set(ct.contact_id, arr);
+    if (
+      tagObj.name.trim().toLowerCase() === 'booking done on website' &&
+      ct.created_at
+    ) {
+      websiteTagDateByContactId.set(ct.contact_id, toIstDateKey(ct.created_at));
+    }
   }
 
   const notesByContactId = new Map<string, MisNoteInput[]>();
@@ -490,6 +546,7 @@ export function buildMisReport(args: {
   const bookingByContactId = new Map<string, Booking>();
   const bookingByLast10 = new Map<string, Booking>();
   for (const b of bookings) {
+    if (b.status === 'cancelled') continue;
     if (b.contact_id && !bookingByContactId.has(b.contact_id)) {
       bookingByContactId.set(b.contact_id, b);
     }
@@ -506,8 +563,10 @@ export function buildMisReport(args: {
     return true;
   };
 
-  const leadRowsMap = new Map<string, MisLeadRow>();
-  const leadByLast10 = new Map<string, MisLeadRow>();
+  const allLeadsMap = new Map<string, MisLeadRow>();
+  const allByLast10 = new Map<string, MisLeadRow>();
+  const scopedLeadsMap = new Map<string, MisLeadRow>();
+  const scopedByLast10 = new Map<string, MisLeadRow>();
 
   const buildRowForLead = (
     leadKey: string,
@@ -519,8 +578,11 @@ export function buildMisReport(args: {
     const contactId = contact?.id || booking?.contact_id || '';
     const cTagNames = contactId ? tagNamesByContactId.get(contactId) ?? [] : [];
     const cNotes = contactId ? notesByContactId.get(contactId) ?? [] : [];
+    const convId = conv?.id || booking?.conversation_id || null;
+    const humanReplyInfo = convId ? humanRepliesByConvId[convId] : undefined;
+    const hasHumanReply = Boolean(humanReplyInfo?.hasReply);
 
-    // Employee attribution (Call By tag + notes user_id/prefix + assigned_agent_id)
+    // Employee attribution (Call By tag + notes user_id/prefix + human agent replies + assigned_agent_id)
     const employeesSet = new Set<string>();
     for (const tName of cTagNames) {
       const m = tName.match(/^call\s+by\s+(.+)$/i);
@@ -535,11 +597,27 @@ export function buildMisReport(args: {
         employeesSet.add(canonicalize(noteAuthor[1]));
       }
     }
+    if (booking?.notes) {
+      const bookingAuthor = booking.notes.match(/👤\s*([^(:]+?)(?:\s*\([^)]*\))?\s*:/);
+      if (bookingAuthor?.[1]) {
+        employeesSet.add(canonicalize(bookingAuthor[1]));
+      }
+    }
+    if (humanReplyInfo?.senderIds?.length) {
+      for (const sid of humanReplyInfo.senderIds) {
+        if (sid && nameByProfileId.has(sid)) {
+          employeesSet.add(nameByProfileId.get(sid)!);
+        }
+      }
+    }
     if (conv?.assigned_agent_id && nameByProfileId.has(conv.assigned_agent_id)) {
       employeesSet.add(nameByProfileId.get(conv.assigned_agent_id)!);
     }
+    if (hasHumanReply && employeesSet.size === 0) {
+      employeesSet.add('Inbox Staff (Human Reply)');
+    }
 
-    const chatText = conv?.id ? customerChatByConvId[conv.id] || '' : '';
+    const chatText = convId ? customerChatByConvId[convId] || '' : '';
     const combinedConcernText = [
       booking?.health_concern,
       booking?.notes,
@@ -558,11 +636,31 @@ export function buildMisReport(args: {
       booking?.notes,
     );
     const wasCalled = callStatus !== 'not_called';
+    const wasUncalled = !wasCalled;
+    const wasAttended = wasCalled || hasHumanReply;
 
-    const hasSystemBooking = Boolean(booking);
-    const hasWebsiteBooking =
-      (booking ? getEffectiveWebsiteStatus(booking) === 'done' : false) ||
-      cTagNames.some((t) => t.toLowerCase() === 'booking done on website');
+    const hasSystemBooking = Boolean(booking && booking.status !== 'cancelled');
+    const isBookingWebsiteDone = booking ? getEffectiveWebsiteStatus(booking) === 'done' : false;
+    const hasWebsiteTag = cTagNames.some((t) => t.toLowerCase() === 'booking done on website');
+    const hasWebsiteBooking = isBookingWebsiteDone || hasWebsiteTag;
+
+    const leadDateYmd = toIstDateKey(createdAt);
+    let websiteBookingDateYmd: string | null = null;
+    if (hasWebsiteBooking) {
+      if (booking && isBookingWebsiteDone) {
+        const iso = extractWebsiteDoneAtIso(booking);
+        websiteBookingDateYmd = iso ? toIstDateKey(iso) : leadDateYmd;
+      } else if (contactId && websiteTagDateByContactId.has(contactId)) {
+        websiteBookingDateYmd = websiteTagDateByContactId.get(contactId)!;
+      } else {
+        websiteBookingDateYmd = leadDateYmd;
+      }
+    }
+
+    const expectedAppointmentDateYmd =
+      booking && booking.status !== 'cancelled' && booking.preferred_date
+        ? normalizeDateStringToYMD(booking.preferred_date)
+        : null;
 
     let visitOutcome: MisLeadRow['visit_outcome'] = booking
       ? getEffectiveVisitOutcome(booking)
@@ -598,7 +696,7 @@ export function buildMisReport(args: {
 
     return {
       id: leadKey,
-      date_ymd: toIstDateKey(createdAt),
+      date_ymd: leadDateYmd,
       created_at: createdAt,
       name: (contact?.name || booking?.patient_name || 'Unknown Lead').trim(),
       phone: contact?.phone || booking?.phone || '',
@@ -609,15 +707,23 @@ export function buildMisReport(args: {
       disease_label_hi: disease.label_hi,
       disease_color: disease.color,
       was_called: wasCalled,
+      was_uncalled: wasUncalled,
+      was_attended: wasAttended,
+      has_human_reply: hasHumanReply,
       call_status: callStatus,
       employees_attended: Array.from(employeesSet),
       has_system_booking: hasSystemBooking,
       has_website_booking: hasWebsiteBooking,
+      website_booking_date_ymd: websiteBookingDateYmd,
+      expected_appointment_date_ymd: expectedAppointmentDateYmd,
+      preferred_date: booking?.preferred_date || null,
+      preferred_time: booking?.preferred_time || null,
+      booking_query_id: booking?.booking_query_id || null,
       visit_outcome: visitOutcome,
       was_visited: wasVisited,
       tags: cTagNames,
       latest_note: cNotes[0]?.note_text || booking?.notes || '',
-      conversation_id: conv?.id || booking?.conversation_id || null,
+      conversation_id: convId,
     };
   };
 
@@ -630,36 +736,45 @@ export function buildMisReport(args: {
           : c.created_at
         : conv?.created_at || c.created_at;
 
-    if (!isWithinRange(firstMsgAt)) continue;
-
     const last10 = (c.phone || '').replace(/\D/g, '').slice(-10);
     const booking =
       bookingByContactId.get(c.id) ||
       (last10.length >= 6 ? bookingByLast10.get(last10) : undefined);
     const row = buildRowForLead(c.id, c, booking, firstMsgAt);
-    leadRowsMap.set(c.id, row);
-    if (last10.length >= 6) leadByLast10.set(last10, row);
+    allLeadsMap.set(c.id, row);
+    if (last10.length >= 6) allByLast10.set(last10, row);
+
+    if (isWithinRange(firstMsgAt)) {
+      scopedLeadsMap.set(c.id, row);
+      if (last10.length >= 6) scopedByLast10.set(last10, row);
+    }
   }
 
-  // Include standalone bookings in date range whose contacts fell outside or had no contact
+  // Include standalone bookings whose contacts don't exist
   for (const b of bookings) {
-    if (!isWithinRange(b.created_at)) continue;
-    if (b.contact_id && leadRowsMap.has(b.contact_id)) continue;
+    if (b.status === 'cancelled') continue;
+    if (b.contact_id && allLeadsMap.has(b.contact_id)) continue;
     const last10 = (b.phone || '').replace(/\D/g, '').slice(-10);
-    if (last10.length >= 6 && leadByLast10.has(last10)) continue;
+    if (last10.length >= 6 && allByLast10.has(last10)) continue;
 
     const key = b.contact_id || b.id;
     const row = buildRowForLead(key, null, b, b.created_at);
-    leadRowsMap.set(key, row);
+    allLeadsMap.set(key, row);
+
+    if (isWithinRange(b.created_at)) {
+      scopedLeadsMap.set(key, row);
+    }
   }
 
-  const leads = Array.from(leadRowsMap.values()).sort(
+  const leads = Array.from(scopedLeadsMap.values()).sort(
     (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
   );
+  const allLeads = Array.from(allLeadsMap.values());
 
-  // Aggregate summary & all breakdowns in a single O(N) pass
+  // Aggregate summary & all breakdowns
   const summary: MisSummaryMetrics = {
     total_leads: leads.length,
+    attended_leads: 0,
     called_leads: 0,
     uncalled_leads: 0,
     call_confirmed: 0,
@@ -667,6 +782,7 @@ export function buildMisReport(args: {
     call_not_connected: 0,
     call_not_interested: 0,
     system_bookings: 0,
+    expected_appointments: 0,
     website_bookings: 0,
     visited_patients: 0,
     converted_patients: 0,
@@ -685,8 +801,11 @@ export function buildMisReport(args: {
       label_hi: string;
       color: string;
       total_leads: number;
+      attended_leads: number;
       called_leads: number;
+      uncalled_leads: number;
       system_bookings: number;
+      expected_appointments: number;
       website_bookings: number;
       visited_patients: number;
     }
@@ -697,25 +816,50 @@ export function buildMisReport(args: {
       ad_name: string;
       ad_id: string | null;
       total_leads: number;
+      attended_leads: number;
       called_leads: number;
+      uncalled_leads: number;
       system_bookings: number;
+      expected_appointments: number;
       website_bookings: number;
       visited_patients: number;
       diseaseCounts: Record<string, number>;
     }
   >();
 
+  const ensureDaily = (dateYmd: string): MisDailyRow => {
+    if (!dailyMap.has(dateYmd)) {
+      dailyMap.set(dateYmd, {
+        date_ymd: dateYmd,
+        label: formatDateLabel(dateYmd),
+        total_leads: 0,
+        attended_leads: 0,
+        called_leads: 0,
+        uncalled_leads: 0,
+        system_bookings: 0,
+        expected_appointments: 0,
+        website_bookings: 0,
+        visited_patients: 0,
+        converted_patients: 0,
+      });
+    }
+    return dailyMap.get(dateYmd)!;
+  };
+
   const ensureEmp = (name: string): MisEmployeeRow => {
     if (!empMap.has(name)) {
       empMap.set(name, {
         employee_name: name,
+        total_leads: 0,
         leads_attended: 0,
         called_leads: 0,
+        uncalled_leads: 0,
         call_confirmed: 0,
         call_callback: 0,
         call_not_connected: 0,
         call_not_interested: 0,
         system_bookings: 0,
+        expected_appointments: 0,
         website_bookings: 0,
         visited_patients: 0,
         converted_patients: 0,
@@ -724,7 +868,64 @@ export function buildMisReport(args: {
     return empMap.get(name)!;
   };
 
+  const ensureLoc = (location: string): MisLocationRow => {
+    if (!locMap.has(location)) {
+      locMap.set(location, {
+        location,
+        total_leads: 0,
+        attended_leads: 0,
+        called_leads: 0,
+        uncalled_leads: 0,
+        system_bookings: 0,
+        expected_appointments: 0,
+        website_bookings: 0,
+        visited_patients: 0,
+      });
+    }
+    return locMap.get(location)!;
+  };
+
+  const ensureDisease = (category: string, labelHi: string, color: string) => {
+    if (!diseaseMap.has(category)) {
+      diseaseMap.set(category, {
+        category,
+        label_hi: labelHi,
+        color,
+        total_leads: 0,
+        attended_leads: 0,
+        called_leads: 0,
+        uncalled_leads: 0,
+        system_bookings: 0,
+        expected_appointments: 0,
+        website_bookings: 0,
+        visited_patients: 0,
+      });
+    }
+    return diseaseMap.get(category)!;
+  };
+
+  const ensureAd = (adName: string, adId: string | null) => {
+    if (!adMap.has(adName)) {
+      adMap.set(adName, {
+        ad_name: adName,
+        ad_id: adId,
+        total_leads: 0,
+        attended_leads: 0,
+        called_leads: 0,
+        uncalled_leads: 0,
+        system_bookings: 0,
+        expected_appointments: 0,
+        website_bookings: 0,
+        visited_patients: 0,
+        diseaseCounts: {},
+      });
+    }
+    return adMap.get(adName)!;
+  };
+
+  // Pass 1: Leads that arrived in the selected date range
   for (const lead of leads) {
+    if (lead.was_attended) summary.attended_leads++;
     if (lead.was_called) summary.called_leads++;
     else summary.uncalled_leads++;
 
@@ -734,31 +935,19 @@ export function buildMisReport(args: {
     else if (lead.call_status === 'not_interested') summary.call_not_interested++;
 
     if (lead.has_system_booking) summary.system_bookings++;
-    if (lead.has_website_booking) summary.website_bookings++;
     if (lead.was_visited) summary.visited_patients++;
     if (lead.visit_outcome === 'converted') summary.converted_patients++;
     else if (lead.visit_outcome === 'non_converted') summary.non_converted_patients++;
     else if (lead.visit_outcome === 'not_visited') summary.not_visited_patients++;
     else if (lead.has_system_booking) summary.awaiting_visit_patients++;
 
-    // Daily
-    if (!dailyMap.has(lead.date_ymd)) {
-      dailyMap.set(lead.date_ymd, {
-        date_ymd: lead.date_ymd,
-        label: formatDateLabel(lead.date_ymd),
-        total_leads: 0,
-        called_leads: 0,
-        system_bookings: 0,
-        website_bookings: 0,
-        visited_patients: 0,
-        converted_patients: 0,
-      });
-    }
-    const dayRow = dailyMap.get(lead.date_ymd)!;
+    // Daily (by first ad message date)
+    const dayRow = ensureDaily(lead.date_ymd);
     dayRow.total_leads++;
+    if (lead.was_attended) dayRow.attended_leads++;
     if (lead.was_called) dayRow.called_leads++;
+    else dayRow.uncalled_leads++;
     if (lead.has_system_booking) dayRow.system_bookings++;
-    if (lead.has_website_booking) dayRow.website_bookings++;
     if (lead.was_visited) dayRow.visited_patients++;
     if (lead.visit_outcome === 'converted') dayRow.converted_patients++;
 
@@ -769,77 +958,102 @@ export function buildMisReport(args: {
         : ['Unassigned / Not Attended Yet'];
     for (const empName of empTargets) {
       const emp = ensureEmp(empName);
-      emp.leads_attended++;
+      emp.total_leads++;
+      if (lead.was_attended && empName !== 'Unassigned / Not Attended Yet') {
+        emp.leads_attended++;
+      }
       if (lead.was_called) emp.called_leads++;
+      else emp.uncalled_leads++;
       if (lead.call_status === 'confirmed') emp.call_confirmed++;
       else if (lead.call_status === 'callback') emp.call_callback++;
       else if (lead.call_status === 'not_connected') emp.call_not_connected++;
       else if (lead.call_status === 'not_interested') emp.call_not_interested++;
       if (lead.has_system_booking) emp.system_bookings++;
-      if (lead.has_website_booking) emp.website_bookings++;
       if (lead.was_visited) emp.visited_patients++;
       if (lead.visit_outcome === 'converted') emp.converted_patients++;
     }
 
     // Location
-    if (!locMap.has(lead.location)) {
-      locMap.set(lead.location, {
-        location: lead.location,
-        total_leads: 0,
-        called_leads: 0,
-        system_bookings: 0,
-        website_bookings: 0,
-        visited_patients: 0,
-      });
-    }
-    const loc = locMap.get(lead.location)!;
+    const loc = ensureLoc(lead.location);
     loc.total_leads++;
+    if (lead.was_attended) loc.attended_leads++;
     if (lead.was_called) loc.called_leads++;
+    else loc.uncalled_leads++;
     if (lead.has_system_booking) loc.system_bookings++;
-    if (lead.has_website_booking) loc.website_bookings++;
     if (lead.was_visited) loc.visited_patients++;
 
     // Disease
-    if (!diseaseMap.has(lead.disease_category)) {
-      diseaseMap.set(lead.disease_category, {
-        category: lead.disease_category,
-        label_hi: lead.disease_label_hi,
-        color: lead.disease_color,
-        total_leads: 0,
-        called_leads: 0,
-        system_bookings: 0,
-        website_bookings: 0,
-        visited_patients: 0,
-      });
-    }
-    const dis = diseaseMap.get(lead.disease_category)!;
+    const dis = ensureDisease(
+      lead.disease_category,
+      lead.disease_label_hi,
+      lead.disease_color,
+    );
     dis.total_leads++;
+    if (lead.was_attended) dis.attended_leads++;
     if (lead.was_called) dis.called_leads++;
+    else dis.uncalled_leads++;
     if (lead.has_system_booking) dis.system_bookings++;
-    if (lead.has_website_booking) dis.website_bookings++;
     if (lead.was_visited) dis.visited_patients++;
 
     // Ad
-    if (!adMap.has(lead.ad_name)) {
-      adMap.set(lead.ad_name, {
-        ad_name: lead.ad_name,
-        ad_id: lead.ad_id,
-        total_leads: 0,
-        called_leads: 0,
-        system_bookings: 0,
-        website_bookings: 0,
-        visited_patients: 0,
-        diseaseCounts: {},
-      });
-    }
-    const ad = adMap.get(lead.ad_name)!;
+    const ad = ensureAd(lead.ad_name, lead.ad_id);
     ad.total_leads++;
+    if (lead.was_attended) ad.attended_leads++;
     if (lead.was_called) ad.called_leads++;
+    else ad.uncalled_leads++;
     if (lead.has_system_booking) ad.system_bookings++;
-    if (lead.has_website_booking) ad.website_bookings++;
     if (lead.was_visited) ad.visited_patients++;
     ad.diseaseCounts[lead.disease_category] =
       (ad.diseaseCounts[lead.disease_category] || 0) + 1;
+  }
+
+  // Pass 2: Event-date attributed metrics (Website Done activation date & Expected Appointments preferred_date)
+  const extraDrilldownMap = new Map<string, MisLeadRow>();
+  for (const lead of allLeads) {
+    const webInFilter =
+      lead.has_website_booking && isYmdInRange(lead.website_booking_date_ymd);
+    const apptInFilter = isYmdInRange(lead.expected_appointment_date_ymd);
+
+    if (!webInFilter && !apptInFilter) continue;
+
+    if (!scopedLeadsMap.has(lead.id)) {
+      extraDrilldownMap.set(lead.id, lead);
+    }
+
+    const empTargets =
+      lead.employees_attended.length > 0
+        ? lead.employees_attended
+        : ['Unassigned / Not Attended Yet'];
+
+    if (webInFilter && lead.website_booking_date_ymd) {
+      summary.website_bookings++;
+      ensureDaily(lead.website_booking_date_ymd).website_bookings++;
+      for (const empName of empTargets) {
+        ensureEmp(empName).website_bookings++;
+      }
+      ensureLoc(lead.location).website_bookings++;
+      ensureDisease(
+        lead.disease_category,
+        lead.disease_label_hi,
+        lead.disease_color,
+      ).website_bookings++;
+      ensureAd(lead.ad_name, lead.ad_id).website_bookings++;
+    }
+
+    if (apptInFilter && lead.expected_appointment_date_ymd) {
+      summary.expected_appointments++;
+      ensureDaily(lead.expected_appointment_date_ymd).expected_appointments++;
+      for (const empName of empTargets) {
+        ensureEmp(empName).expected_appointments++;
+      }
+      ensureLoc(lead.location).expected_appointments++;
+      ensureDisease(
+        lead.disease_category,
+        lead.disease_label_hi,
+        lead.disease_color,
+      ).expected_appointments++;
+      ensureAd(lead.ad_name, lead.ad_id).expected_appointments++;
+    }
   }
 
   const daily_breakdown = Array.from(dailyMap.values()).sort((a, b) =>
@@ -849,7 +1063,9 @@ export function buildMisReport(args: {
   const employee_performance = Array.from(empMap.values()).sort((a, b) => {
     if (a.employee_name === 'Unassigned / Not Attended Yet') return 1;
     if (b.employee_name === 'Unassigned / Not Attended Yet') return -1;
-    return b.leads_attended - a.leads_attended;
+    if (a.employee_name === 'Inbox Staff (Human Reply)') return 1;
+    if (b.employee_name === 'Inbox Staff (Human Reply)') return -1;
+    return b.leads_attended - a.leads_attended || b.total_leads - a.total_leads;
   });
 
   const location_breakdown = Array.from(locMap.values()).sort((a, b) => {
@@ -880,8 +1096,11 @@ export function buildMisReport(args: {
         ad_name: a.ad_name,
         ad_id: a.ad_id,
         total_leads: a.total_leads,
+        attended_leads: a.attended_leads,
         called_leads: a.called_leads,
+        uncalled_leads: a.uncalled_leads,
         system_bookings: a.system_bookings,
+        expected_appointments: a.expected_appointments,
         website_bookings: a.website_bookings,
         visited_patients: a.visited_patients,
         top_disease: topDisease,
@@ -903,6 +1122,7 @@ export function buildMisReport(args: {
     disease_breakdown,
     ad_breakdown,
     leads,
+    extra_drilldown_leads: Array.from(extraDrilldownMap.values()),
   };
 }
 
@@ -934,14 +1154,16 @@ export function buildMisExportCsv(
     lines.push(csvRow(['=== EXECUTIVE SUMMARY ===']));
     lines.push(csvRow(['Metric', 'Count']));
     lines.push(csvRow(['Total Leads', s.total_leads]));
-    lines.push(csvRow(['Called Leads (Attended)', s.called_leads]));
+    lines.push(csvRow(['Attended Leads (Tag / Note / Human Reply)', s.attended_leads]));
+    lines.push(csvRow(['Called Leads (Tag or Note)', s.called_leads]));
     lines.push(csvRow(['Uncalled / Pending Leads', s.uncalled_leads]));
     lines.push(csvRow(['Calls Confirmed', s.call_confirmed]));
     lines.push(csvRow(['Callback / Follow-up', s.call_callback]));
     lines.push(csvRow(['Not Connected', s.call_not_connected]));
     lines.push(csvRow(['Not Interested / Cancelled', s.call_not_interested]));
     lines.push(csvRow(['System Bookings', s.system_bookings]));
-    lines.push(csvRow(['Website Bookings Done', s.website_bookings]));
+    lines.push(csvRow(['Expected Appointments (Scheduled)', s.expected_appointments]));
+    lines.push(csvRow(['Website Bookings Done (By Activation Date)', s.website_bookings]));
     lines.push(csvRow(['Patients Visited (Converted + Non-Converted)', s.visited_patients]));
     lines.push(csvRow(['Converted Patients', s.converted_patients]));
     lines.push(csvRow(['Non-Converted (Visited)', s.non_converted_patients]));
@@ -956,8 +1178,11 @@ export function buildMisExportCsv(
       csvRow([
         'Date',
         'Total Leads',
+        'Attended Leads',
         'Called Leads',
+        'Uncalled Leads',
         'System Bookings',
+        'Expected Appointments',
         'Website Bookings',
         'Patients Visited',
         'Converted',
@@ -968,8 +1193,11 @@ export function buildMisExportCsv(
         csvRow([
           d.label,
           d.total_leads,
+          d.attended_leads,
           d.called_leads,
+          d.uncalled_leads,
           d.system_bookings,
+          d.expected_appointments,
           d.website_bookings,
           d.visited_patients,
           d.converted_patients,
@@ -984,13 +1212,16 @@ export function buildMisExportCsv(
     lines.push(
       csvRow([
         'Employee Name',
+        'Total Leads',
         'Leads Attended',
         'Called Leads',
+        'Uncalled Leads',
         'Call Confirmed',
         'Callback / Follow-up',
         'Not Connected',
         'Not Interested',
         'System Bookings',
+        'Expected Appointments',
         'Website Bookings',
         'Patients Visited',
         'Converted',
@@ -1000,13 +1231,16 @@ export function buildMisExportCsv(
       lines.push(
         csvRow([
           e.employee_name,
+          e.total_leads,
           e.leads_attended,
           e.called_leads,
+          e.uncalled_leads,
           e.call_confirmed,
           e.call_callback,
           e.call_not_connected,
           e.call_not_interested,
           e.system_bookings,
+          e.expected_appointments,
           e.website_bookings,
           e.visited_patients,
           e.converted_patients,
@@ -1022,8 +1256,11 @@ export function buildMisExportCsv(
       csvRow([
         'Location / City',
         'Total Leads',
+        'Attended Leads',
         'Called Leads',
+        'Uncalled Leads',
         'System Bookings',
+        'Expected Appointments',
         'Website Bookings',
         'Patients Visited',
       ]),
@@ -1033,8 +1270,11 @@ export function buildMisExportCsv(
         csvRow([
           l.location,
           l.total_leads,
+          l.attended_leads,
           l.called_leads,
+          l.uncalled_leads,
           l.system_bookings,
+          l.expected_appointments,
           l.website_bookings,
           l.visited_patients,
         ]),
@@ -1051,8 +1291,11 @@ export function buildMisExportCsv(
         'Hindi Label',
         'Total Leads',
         'Share %',
+        'Attended Leads',
         'Called Leads',
+        'Uncalled Leads',
         'System Bookings',
+        'Expected Appointments',
         'Website Bookings',
         'Patients Visited',
       ]),
@@ -1064,8 +1307,11 @@ export function buildMisExportCsv(
           d.label_hi,
           d.total_leads,
           `${d.percentage}%`,
+          d.attended_leads,
           d.called_leads,
+          d.uncalled_leads,
           d.system_bookings,
+          d.expected_appointments,
           d.website_bookings,
           d.visited_patients,
         ]),
@@ -1081,8 +1327,11 @@ export function buildMisExportCsv(
         'Ad Name',
         'Ad ID',
         'Total Leads',
+        'Attended Leads',
         'Called Leads',
+        'Uncalled Leads',
         'System Bookings',
+        'Expected Appointments',
         'Website Bookings',
         'Patients Visited',
         'Top Disease',
@@ -1095,8 +1344,11 @@ export function buildMisExportCsv(
           a.ad_name,
           a.ad_id || '',
           a.total_leads,
+          a.attended_leads,
           a.called_leads,
+          a.uncalled_leads,
           a.system_bookings,
+          a.expected_appointments,
           a.website_bookings,
           a.visited_patients,
           a.top_disease,
@@ -1118,9 +1370,12 @@ export function buildMisExportCsv(
         'Meta Ad Campaign',
         'Disease (AI Chat)',
         'Attended By (Employee)',
+        'Attended',
         'Call Status',
         'System Booking',
+        'Expected Appointment Date',
         'Website Booking',
+        'Website Done Date',
         'Visit Outcome',
         'Tags',
         'Latest Note',
@@ -1136,9 +1391,12 @@ export function buildMisExportCsv(
           l.ad_name,
           l.disease_category,
           l.employees_attended.join('; ') || 'Unassigned',
+          l.was_attended ? 'Yes' : 'No',
           l.call_status,
           l.has_system_booking ? 'Yes' : 'No',
+          l.expected_appointment_date_ymd || '',
           l.has_website_booking ? 'Done' : 'Pending',
+          l.website_booking_date_ymd || '',
           l.visit_outcome,
           l.tags.join('; '),
           l.latest_note.replace(/\r?\n/g, ' '),

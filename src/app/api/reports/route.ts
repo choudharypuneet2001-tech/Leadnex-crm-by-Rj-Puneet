@@ -51,6 +51,7 @@ export async function GET(request: Request) {
       contactTagsData,
       profilesData,
       customerMsgsData,
+      humanAgentMsgsData,
     ] = await Promise.all([
       fetchAllParallel('reports.contacts', (rangeFrom, rangeTo, withCount) => {
         let q = adminDb
@@ -67,10 +68,7 @@ export async function GET(request: Request) {
       fetchAllParallel('reports.bookings', (rangeFrom, rangeTo, withCount) => {
         let q = adminDb
           .from('bookings')
-          .select(
-            'id, contact_id, conversation_id, booking_query_id, patient_name, phone, city, ad_name, ad_id, health_concern, status, consultation_type, clinic_location, notes, created_at',
-            withCount ? { count: 'exact' } : undefined,
-          )
+          .select('*', withCount ? { count: 'exact' } : undefined)
           .order('created_at', { ascending: false })
           .range(rangeFrom, rangeTo);
         if (accountId) q = q.eq('account_id', accountId);
@@ -106,19 +104,19 @@ export async function GET(request: Request) {
         if (accountId) q = q.eq('account_id', accountId);
         return q;
       }),
-      fetchAllParallel<{ contact_id: string; tag_id: string }>(
+      fetchAllParallel<{ contact_id: string; tag_id: string; created_at?: string | null }>(
         'reports.contact_tags',
         (rangeFrom, rangeTo, withCount) => {
           if (accountId) {
             return adminDb
               .from('contact_tags')
-              .select('contact_id, tag_id, tags!inner(account_id)', withCount ? { count: 'exact' } : undefined)
+              .select('contact_id, tag_id, created_at, tags!inner(account_id)', withCount ? { count: 'exact' } : undefined)
               .eq('tags.account_id', accountId)
               .range(rangeFrom, rangeTo);
           }
           return adminDb
             .from('contact_tags')
-            .select('contact_id, tag_id', withCount ? { count: 'exact' } : undefined)
+            .select('contact_id, tag_id, created_at', withCount ? { count: 'exact' } : undefined)
             .range(rangeFrom, rangeTo);
         },
       ),
@@ -155,6 +153,32 @@ export async function GET(request: Request) {
         },
         25000,
       ),
+      fetchAllParallel<{
+        conversation_id: string;
+        sender_id: string | null;
+        ai_generated: boolean | null;
+      }>(
+        'reports.human_agent_messages',
+        (rangeFrom, rangeTo, withCount) => {
+          let q = accountId
+            ? adminDb
+                .from('messages')
+                .select(
+                  'conversation_id, sender_id, ai_generated, conversations!inner(account_id)',
+                  withCount ? { count: 'exact' } : undefined,
+                )
+                .eq('conversations.account_id', accountId)
+            : adminDb
+                .from('messages')
+                .select('conversation_id, sender_id, ai_generated', withCount ? { count: 'exact' } : undefined);
+          q = q
+            .eq('sender_type', 'agent')
+            .order('created_at', { ascending: false })
+            .range(rangeFrom, rangeTo);
+          return q;
+        },
+        50000,
+      ),
     ]);
 
     const customerChatByConvId: Record<string, string> = {};
@@ -168,6 +192,24 @@ export async function GET(request: Request) {
       }
     }
 
+    const humanRepliesByConvId: Record<
+      string,
+      { hasReply: boolean; senderIds: string[] }
+    > = {};
+    for (const msg of humanAgentMsgsData) {
+      if (!msg.conversation_id) continue;
+      if (msg.ai_generated === true) continue;
+      const existing = humanRepliesByConvId[msg.conversation_id] || {
+        hasReply: true,
+        senderIds: [],
+      };
+      existing.hasReply = true;
+      if (msg.sender_id && !existing.senderIds.includes(msg.sender_id)) {
+        existing.senderIds.push(msg.sender_id);
+      }
+      humanRepliesByConvId[msg.conversation_id] = existing;
+    }
+
     const report = buildMisReport({
       contacts: contactsData as unknown as Contact[],
       bookings: bookingsData as unknown as Booking[],
@@ -177,6 +219,7 @@ export async function GET(request: Request) {
       notes: notesData as unknown as MisNoteInput[],
       profiles: profilesData,
       customerChatByConvId,
+      humanRepliesByConvId,
       filter,
     });
 
