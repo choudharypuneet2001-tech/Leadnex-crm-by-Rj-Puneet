@@ -9,7 +9,29 @@
  *
  * Guarantees between 1 and `maxChunks` (default 4) short, clean messages.
  */
-export function splitIntoWhatsAppChunks(text: string, maxChunks = 8): string[] {
+function mergeChunksToLimit(items: string[], maxChunks: number): string[] {
+  if (items.length <= maxChunks) return items
+  if (maxChunks <= 1) return [items.join('\n\n')]
+
+  // Keep the first (maxChunks - 1) or balance consecutive short chunks evenly so nothing is dropped
+  const merged = [...items]
+  while (merged.length > maxChunks) {
+    // Find the adjacent pair with smallest combined length to keep bubbles balanced
+    let bestIdx = 0
+    let bestLen = Infinity
+    for (let i = 0; i < merged.length - 1; i++) {
+      const combinedLen = merged[i].length + merged[i + 1].length
+      if (combinedLen < bestLen) {
+        bestLen = combinedLen
+        bestIdx = i
+      }
+    }
+    merged.splice(bestIdx, 2, `${merged[bestIdx]}\n\n${merged[bestIdx + 1]}`)
+  }
+  return merged
+}
+
+export function splitIntoWhatsAppChunks(text: string, maxChunks = 3): string[] {
   const trimmed = text.trim()
   if (!trimmed) return []
 
@@ -25,7 +47,7 @@ export function splitIntoWhatsAppChunks(text: string, maxChunks = 8): string[] {
       .map((c) => c.trim())
       .filter(Boolean)
     if (rawChunks.length > 1) {
-      return rawChunks.slice(0, maxChunks)
+      return mergeChunksToLimit(rawChunks, maxChunks)
     }
   }
 
@@ -35,11 +57,8 @@ export function splitIntoWhatsAppChunks(text: string, maxChunks = 8): string[] {
     .map((p) => p.trim())
     .filter(Boolean)
 
-  if (paragraphs.length >= 2 && paragraphs.length <= maxChunks) {
-    const allModerate = paragraphs.every((p) => p.length < 550)
-    if (allModerate) {
-      return paragraphs
-    }
+  if (paragraphs.length >= 2) {
+    return mergeChunksToLimit(paragraphs, maxChunks)
   }
 
   // 3. Sentence boundaries for long or unformatted text

@@ -44,9 +44,10 @@ Aapka last period kis date ko aaya tha?`
     expect(chunks.join(' ')).toContain('menstrual cycle regular')
   })
 
-  it('respects maxChunks limit', () => {
+  it('respects maxChunks limit without dropping excess content', () => {
     const text = 'One. ---\nTwo. ---\nThree. ---\nFour. ---\nFive. ---\nSix.'
     const chunks = splitIntoWhatsAppChunks(text, 3)
     expect(chunks).toHaveLength(3)
+    expect(chunks.join(' ')).toContain('Six.')
   })
 })

@@ -1176,4 +1176,65 @@ describe('Conversation history extraction helpers', () => {
     expect(h.state.bookingUpdates).toHaveLength(1)
     expect(h.state.bookingUpdates[0].payload.preferred_time).toContain('2 baje tak')
   })
+
+  it('greets first on Turn-1 Meta Ad location tap (e.g. Lucknow), confirms clinic, and asks health problem before pitching booking', async () => {
+    h.engineSendText.mockClear()
+    h.state.conv = { assigned_agent_id: null, ai_autoreply_disabled: false, ai_reply_count: 0 }
+    h.loadAiConfig.mockResolvedValue(aiConfig({ autoReplyEnabled: true, systemPrompt: null }))
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'Lucknow' },
+    ])
+    h.retrieveKnowledge.mockResolvedValue([])
+    h.generateReply.mockResolvedValue({
+      text: 'आपका शहर लखनऊ है! बहुत अच्छा!\n---\nक्या आप लखनऊ में हमारे क्लिनिक में विज़िट करना चाहेंगे या ऑनलाइन परामर्श?',
+      handoff: false,
+      usage: null,
+      contactUpdate: null,
+      bookingConfirmed: null,
+    })
+
+    await dispatchInboundToAiReply(ARGS)
+
+    expect(h.engineSendText).toHaveBeenCalled()
+    expect(h.engineSendText.mock.calls.length).toBeLessThanOrEqual(2)
+    const sent = h.engineSendText.mock.calls.map((c) => c[0].text).join('\n')
+    expect(sent).toContain('नमस्ते! Gynocci Femtech में आपका स्वागत है।')
+    expect(sent).toContain('Lucknow में हमारा Gynocci Clinic मौजूद है')
+    expect(sent).toContain('समस्या')
+  })
+
+  it('caps multi-part replies at 3 WhatsApp bubbles max, cleans markdown video links, and collapses duplicate booking questions', async () => {
+    h.engineSendText.mockClear()
+    h.state.conv = { assigned_agent_id: null, ai_autoreply_disabled: false, ai_reply_count: 1 }
+    h.loadAiConfig.mockResolvedValue(aiConfig({ autoReplyEnabled: true, systemPrompt: null }))
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'सफेद पानी की समस्या है' },
+      { role: 'assistant', content: 'नमस्ते! Gynocci Femtech में आपका स्वागत है।' },
+      { role: 'user', content: '2 saal se ho raha hai' },
+    ])
+    h.retrieveKnowledge.mockResolvedValue([])
+    h.generateReply.mockResolvedValue({
+      text:
+        'सफेद पानी की समस्या एक आम समस्या है।\n---\n' +
+        'हम आपको सबसे उपयुक्त आयुर्वेदिक उपचार देंगे। 🌸\n---\n' +
+        'आप इस वीडियो को देख सकते हैं: [सफेद पानी की समस्या (Leucorrhoea)](https://www.youtube.com/shorts/IDx6reRUI_o).\n---\n' +
+        'क्या आप इस समस्या के लिए अपॉइंटमेंट बुक करवाना चाहेंगी?\n---\n' +
+        'अगर हाँ, तो आप एक बार अपना अपॉइंटमेंट बुक करा सकते हैं। ✨\n---\n' +
+        'आप किसके नाम से अपॉइंटमेंट बुक करवाना चाहेंगी, कृपया उनका नाम बताएं?',
+      handoff: false,
+      usage: null,
+      contactUpdate: null,
+      bookingConfirmed: null,
+    })
+
+    await dispatchInboundToAiReply(ARGS)
+
+    expect(h.engineSendText).toHaveBeenCalled()
+    expect(h.engineSendText.mock.calls.length).toBeLessThanOrEqual(3)
+    const sent = h.engineSendText.mock.calls.map((c) => c[0].text).join('\n')
+    expect(sent).not.toContain('](https://')
+    expect(sent).toContain('https://www.youtube.com/shorts/IDx6reRUI_o')
+    expect(sent).toContain('किसके नाम से अपॉइंटमेंट')
+    expect(sent).not.toContain('अगर हाँ, तो आप एक बार अपना अपॉइंटमेंट बुक करा सकते हैं')
+  })
 })

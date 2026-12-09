@@ -42,6 +42,7 @@ import {
 } from './clinics'
 import { getManagedDiseaseVideos } from './disease-video-links'
 import { classifyInboundImageReport } from './vision'
+import { hasPatientSharedHealthDetails } from '@/lib/analytics/lead-intent-analyzer'
 
 interface DispatchArgs {
   /** Tenancy key — drives config, contact, and whatsapp_config lookups. */
@@ -112,7 +113,9 @@ export async function dispatchInboundToAiReply(
     // wait briefly so older webhooks yield to the latest message, which responds
     // to the full accumulated context in a single, coherent turn.
     if (inboundMessageId && process.env.NODE_ENV !== 'test') {
-      await new Promise((r) => setTimeout(r, 1200))
+      const debounceMs =
+        inboundContentType === 'image' || inboundContentType === 'document' ? 2200 : 1200
+      await new Promise((r) => setTimeout(r, debounceMs))
 
       const { data: latestInbound } = await db
         .from('messages')
@@ -146,7 +149,7 @@ export async function dispatchInboundToAiReply(
       buildConversationContext(db, conversationId),
       db
         .from('contacts')
-        .select('id, name, company, phone, ad_name, ad_id')
+        .select('id, name, company, phone, ad_name, ad_id, ad_body')
         .eq('id', contactId)
         .maybeSingle(),
       db
@@ -883,7 +886,8 @@ export async function dispatchInboundToAiReply(
 
     // Ongoing chat: strip repeated first greeting if model emitted it mid-chat
     const userMessagesCount = messages.filter((m) => m.role === 'user').length
-    if (userMessagesCount > 1) {
+    const hasPriorAssistantReply = messages.some((m) => m.role === 'assistant')
+    if (userMessagesCount > 1 || hasPriorAssistantReply) {
       replyText = replyText.replace(
         /^(?:नमस्ते!\s*Gynocci\s*Femtech\s*में\s*आपका\s*स्वागत\s*है।?\s*(?:🙏)?\s*(?:---\s*)?\n*)+/gi,
         '',
@@ -1420,6 +1424,64 @@ export async function dispatchInboundToAiReply(
       }
     }
 
+    // Turn-1 First Message Rule:
+    // If this is the patient's VERY FIRST message (e.g. Meta Ad location button "Lucknow"),
+    // ALWAYS greet warmly first, confirm clinic presence if in a clinic city, and ask what health problem they have
+    // (before pitching booking or Clinic vs Online).
+    if (
+      !hasPriorAssistantReply &&
+      userMessagesCount === 1 &&
+      !existingActiveBooking &&
+      !blockedDuplicateBooking &&
+      !(handoff && !replyText.trim()) &&
+      !tuesdayBlockedCity &&
+      !isBookingResponse &&
+      !isBookingUpdateFlow &&
+      !isAskingClinicLocation &&
+      !isAskingFees &&
+      !isAskingDoctorDetails &&
+      !isAskingMedicineOrHerb(userMsg) &&
+      !isVideoInbound &&
+      imageReportStatus === null &&
+      !isReportShared
+    ) {
+      const turn1City =
+        findClinicByCity(userMsg)?.city || extractCityFromMessages([{ role: 'user', content: userMsg }])
+      const hasTurn1Problem =
+        hasPatientSharedHealthDetails(null, userMsg, contact?.ad_name, contact?.ad_body) ||
+        Boolean(parseCalendarDateIST(userMsg)) ||
+        /\b\d{2}\s*(?:saal|yrs?|years?|umar)\b|\b[6-9]\d{9}\b/i.test(userMsg)
+
+      if (turn1City && !hasTurn1Problem) {
+        if (isClinicCity(turn1City)) {
+          replyText = isEnglish
+            ? `Hello! Welcome to Gynocci Femtech. 🙏\n---\nGreat news — our Gynocci Clinic is in ${turn1City}! 🌸 Please tell us what health concern you are experiencing and since when, so our Senior Doctors team can talk to you and guide you properly.`
+            : `नमस्ते! Gynocci Femtech में आपका स्वागत है। 🙏\n---\nबहुत अच्छा, ${turn1City} में हमारा Gynocci Clinic मौजूद है! 🌸 कृपया बताइए आपको किस तरह की समस्या (health problem) आ रही है और कब से है, ताकि हमारी Senior Doctors की टीम आपसे बात करके आपकी पूरी मदद कर सके?`
+        } else {
+          replyText = isEnglish
+            ? `Hello! Welcome to Gynocci Femtech. 🙏\n---\nWe currently don't have a physical clinic in ${turn1City}, so you can consult our Senior Doctors from home via Online Video Consultation. 🌸 Could you please share what health concern you are experiencing?`
+            : `नमस्ते! Gynocci Femtech में आपका स्वागत है। 🙏\n---\nआपकी location ${turn1City} में अभी हमारा Physical Clinic नहीं है, इसलिए आप घर बैठे हमारे Senior Doctors से Online Video Consultation ले सकते हैं। 🌸 कृपया बताइए आपको किस तरह की समस्या आ रही है, ताकि हमारी Doctors टीम आपकी मदद कर सके?`
+        }
+      } else if (
+        replyText.trim() &&
+        !/^(?:नमस्ते|नमस्कार|हैलो|हलो|स्वागत|hello|hi|hey|namaste|namaskar|welcome|good\s*(?:morning|evening|afternoon)|ਸਤਿ|सत)/i.test(
+          replyText.trim(),
+        ) &&
+        !replyText.includes('Gynocci')
+      ) {
+        replyText = isEnglish
+          ? `Hello! Welcome to Gynocci Femtech. 🙏\n---\n${replyText}`
+          : `नमस्ते! Gynocci Femtech में आपका स्वागत है। 🙏\n---\n${replyText}`
+      }
+    }
+
+    // Format clean WhatsApp-friendly links (no [Title](URL) markdown brackets)
+    // and remove repetitive stacked appointment-booking prompts.
+    replyText = replyText.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '$1: $2')
+    if (!isBookingResponse && !isBookingUpdateFlow) {
+      replyText = collapseRepetitiveBookingPrompts(replyText)
+    }
+
     // Absolute guarantee: Never leak [[BOOKING_CONFIRMED... or any hidden meta-tags to WhatsApp
     replyText = replyText.replace(/\[\[(?:BOOKING_CONFIRMED|APPOINTMENT_BOOKED)[\s\S]*?(?:\]\]|$)/gi, '')
     replyText = replyText.replace(/\[\[(?:UPDATE_CONTACT|CONTACT_UPDATE)[\s\S]*?(?:\]\]|$)/gi, '')
@@ -1460,23 +1522,68 @@ export async function dispatchInboundToAiReply(
       }
     }
 
-    // Pre-send guard: if another inbound arrived from the customer while the LLM was
-    // generating, abort this send so we do not send an outdated reply or collide with the newer message.
-    if (inboundMessageId && process.env.NODE_ENV !== 'test') {
-      const { data: latestInbound } = await db
-        .from('messages')
-        .select('message_id')
-        .eq('conversation_id', conversationId)
-        .eq('sender_type', 'customer')
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle()
+    // Pre-send guard: if another inbound arrived OR bot already sent the identical/report reply seconds ago,
+    // abort cleanly so multiple uploaded photos or concurrent webhooks never flood duplicate bubbles.
+    if (process.env.NODE_ENV !== 'test') {
+      if (inboundMessageId) {
+        const { data: latestInbound } = await db
+          .from('messages')
+          .select('message_id')
+          .eq('conversation_id', conversationId)
+          .eq('sender_type', 'customer')
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle()
 
-      if (latestInbound?.message_id && latestInbound.message_id !== inboundMessageId) {
-        console.log(
-          `[ai auto-reply] skipping send for ${inboundMessageId} because newer customer message ${latestInbound.message_id} arrived`,
-        )
-        return
+        if (latestInbound?.message_id && latestInbound.message_id !== inboundMessageId) {
+          console.log(
+            `[ai auto-reply] skipping send for ${inboundMessageId} because newer customer message ${latestInbound.message_id} arrived`,
+          )
+          return
+        }
+      }
+
+      const { data: recentBots } = await db
+        .from('messages')
+        .select('content_text, created_at')
+        .eq('conversation_id', conversationId)
+        .eq('sender_type', 'bot')
+        .order('created_at', { ascending: false })
+        .limit(6)
+
+      if (recentBots && recentBots.length > 0) {
+        const nowMs = Date.now()
+        const normReplyHead = (replyText.split('---')[0] || replyText).trim().toLowerCase().replace(/\s+/g, ' ')
+        const isSendingReportAck =
+          replyText.includes('Report / details साझा की है') ||
+          replyText.includes('reviewing your documents')
+
+        const hasRecentDuplicate = recentBots.some((b: { content_text?: string | null; created_at?: string | null }) => {
+          const sentMs = Date.parse(b.created_at || '')
+          if (!Number.isFinite(sentMs)) return false
+          const ageMs = nowMs - sentMs
+          const prevNorm = (b.content_text || '').trim().toLowerCase().replace(/\s+/g, ' ')
+          if (ageMs >= 0 && ageMs < 180_000 && prevNorm && prevNorm === normReplyHead) {
+            return true
+          }
+          if (
+            isSendingReportAck &&
+            ageMs >= 0 &&
+            ageMs < 300_000 &&
+            ((b.content_text || '').includes('Report / details साझा की है') ||
+              (b.content_text || '').includes('reviewing your documents'))
+          ) {
+            return true
+          }
+          return false
+        })
+
+        if (hasRecentDuplicate) {
+          console.log(
+            `[ai auto-reply] suppressing duplicate/burst bot reply for conversation ${conversationId}`,
+          )
+          return
+        }
       }
     }
 
@@ -1499,9 +1606,9 @@ export async function dispatchInboundToAiReply(
     }
     if (claimed !== true) return // lost the per-conversation cap race
 
-    // Split large replies into short, bite-sized messages ("tukde")
+    // Split replies into at most 2-3 clean, readable WhatsApp bubbles (never 5-7 bubbles)
     // and deduplicate identical/near-identical chunks so patients never receive duplicates.
-    const rawChunks = splitIntoWhatsAppChunks(replyText, isBookingResponse ? 3 : 5)
+    const rawChunks = splitIntoWhatsAppChunks(replyText, isBookingResponse ? 2 : 3)
     const chunks = deduplicateMessageChunks(rawChunks)
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i]
@@ -1835,6 +1942,28 @@ export function reconcileRequestedWeekdayDate(
     return null
   }
   return null
+}
+
+/**
+ * Removes duplicate stacked appointment-booking prompt sentences (e.g. asking to book
+ * AND asking if serious AND asking for name in the same turn) so at most one clear prompt stays.
+ */
+function collapseRepetitiveBookingPrompts(text: string): string {
+  const hasBookOffer = /(?:अपॉइंटमेंट\s*बुक\s*(?:करवाना|करा|कर)|appointment\s*book)/i.test(text)
+  const hasNameAsk = /(?:किसके\s*नाम\s*से|अपना\s*नाम\s*बता|in\s+whose\s+name)/i.test(text)
+  if (!hasBookOffer && !hasNameAsk) return text
+
+  let cleaned = text
+  // If both a Stage 3 "serious हैं... बुक करा सकते हैं" AND a direct book/name ask appear together,
+  // remove the redundant filler lines so the patient sees one clean question.
+  if (hasNameAsk && hasBookOffer) {
+    cleaned = cleaned
+      .replace(/अगर\s*हाँ,?\s*तो\s*आप\s*एक\s*बार\s*अपना\s*अपॉइंटमेंट\s*बुक\s*कर(?:ा|वा)?\s*सकते\s*हैं।?\s*✨?/gi, '')
+      .replace(/क्या\s*आप\s*इस\s*समस्या\s*के\s*लिए\s*अपॉइंटमेंट\s*बुक\s*करवाना\s*चाहेंगी\??/gi, '')
+      .replace(/\n{3,}/g, '\n\n')
+      .replace(/(?:---\s*){2,}/g, '---\n')
+  }
+  return cleaned.trim()
 }
 
 /** Deduplicates identical or near-identical outbound WhatsApp chunks while preserving order. */
