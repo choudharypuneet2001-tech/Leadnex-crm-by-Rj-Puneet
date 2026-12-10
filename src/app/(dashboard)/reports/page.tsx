@@ -100,6 +100,7 @@ export default function MisReportsPage() {
     'all' | 'attended' | 'called' | 'uncalled' | 'booked'
   >('all');
   const [drilldownSearch, setDrilldownSearch] = useState('');
+  const [visibleDrilldownLimit, setVisibleDrilldownLimit] = useState(150);
 
   const fetchReport = useCallback(async () => {
     try {
@@ -303,6 +304,11 @@ export default function MisReportsPage() {
     );
   }, [drilldownBaseLeads, drilldownStatusFilter, drilldownSearch]);
 
+  const visibleDrilldownLeads = useMemo(
+    () => drilldownFilteredLeads.slice(0, visibleDrilldownLimit),
+    [drilldownFilteredLeads, visibleDrilldownLimit],
+  );
+
   const openDrilldown = (
     target: NonNullable<typeof drilldownTarget>,
     dateMode: 'first_message' | 'expected_appointments' | 'website_done' = 'first_message',
@@ -311,6 +317,7 @@ export default function MisReportsPage() {
     setDrilldownDateMode(dateMode);
     setDrilldownStatusFilter('all');
     setDrilldownSearch('');
+    setVisibleDrilldownLimit(150);
   };
 
   const summary = report?.summary;
@@ -1133,8 +1140,8 @@ export default function MisReportsPage() {
           if (!isOpen) setDrilldownTarget(null);
         }}
       >
-        <DialogContent className="max-w-5xl max-h-[88vh] flex flex-col p-0 gap-0 overflow-hidden">
-          <DialogHeader className="px-5 py-4 border-b border-border bg-muted/20">
+        <DialogContent className="flex h-[90dvh] max-h-[90dvh] w-[96vw] max-w-6xl sm:max-w-6xl flex-col gap-0 overflow-hidden p-0 border-border bg-background shadow-2xl">
+          <DialogHeader className="shrink-0 px-5 py-4 pr-12 border-b border-border bg-muted/20">
             <DialogTitle className="text-base flex items-center gap-2">
               <Calendar className="h-4 w-4 text-primary" />
               <span>
@@ -1158,7 +1165,7 @@ export default function MisReportsPage() {
             </DialogDescription>
           </DialogHeader>
 
-          <div className="px-5 py-3 border-b border-border space-y-2.5 bg-background">
+          <div className="shrink-0 px-5 py-3 border-b border-border space-y-2.5 bg-background">
             {drilldownTarget?.type === 'date' && (
               <div className="flex flex-wrap items-center gap-1.5">
                 <Button
@@ -1226,14 +1233,15 @@ export default function MisReportsPage() {
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto px-5 py-3">
+          <div className="flex-1 min-h-0 overflow-y-auto overflow-x-auto px-5 py-3">
             {drilldownFilteredLeads.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-12 text-center text-muted-foreground text-xs gap-1">
                 <PhoneOff className="h-6 w-6 opacity-50 mb-1" />
                 <span>Is filter mein koi matching lead nahi mili.</span>
               </div>
             ) : (
-              <table className="w-full text-xs">
+              <>
+              <table className="w-full min-w-[780px] text-xs">
                 <thead className="sticky top-0 bg-background z-10 border-b border-border">
                   <tr className="text-left text-muted-foreground">
                     <th className="py-2 pr-3 font-semibold">Patient &amp; Phone</th>
@@ -1245,7 +1253,7 @@ export default function MisReportsPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
-                  {drilldownFilteredLeads.map((l) => (
+                  {visibleDrilldownLeads.map((l) => (
                     <tr key={l.id} className="hover:bg-muted/40">
                       <td className="py-2.5 pr-3">
                         <div className="font-semibold">{l.name}</div>
@@ -1264,7 +1272,7 @@ export default function MisReportsPage() {
                       </td>
                       <td className="py-2.5 px-2">
                         <div className="font-medium">{l.location}</div>
-                        <div className="text-[10px] text-muted-foreground max-w-[180px] truncate" title={l.ad_name}>
+                        <div className="text-[10px] text-muted-foreground max-w-[220px] truncate" title={l.ad_name}>
                           {l.ad_name}
                         </div>
                       </td>
@@ -1325,6 +1333,23 @@ export default function MisReportsPage() {
                   ))}
                 </tbody>
               </table>
+              {drilldownFilteredLeads.length > visibleDrilldownLimit && (
+                <div className="flex items-center justify-between pt-3 border-t border-border mt-2">
+                  <span className="text-xs text-muted-foreground">
+                    Showing {visibleDrilldownLeads.length} of {drilldownFilteredLeads.length} leads
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setVisibleDrilldownLimit((n) => n + 150)}
+                    className="h-7 text-xs cursor-pointer"
+                  >
+                    Show 150 More
+                  </Button>
+                </div>
+              )}
+              </>
             )}
           </div>
         </DialogContent>
