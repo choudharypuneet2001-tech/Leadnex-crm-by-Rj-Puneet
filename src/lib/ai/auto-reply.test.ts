@@ -1237,4 +1237,36 @@ describe('Conversation history extraction helpers', () => {
     expect(sent).toContain('किसके नाम से अपॉइंटमेंट')
     expect(sent).not.toContain('अगर हाँ, तो आप एक बार अपना अपॉइंटमेंट बुक करा सकते हैं')
   })
+
+  it('keeps an identical large static prompt prefix across different patients for LLM prompt caching', async () => {
+    const { buildSystemPrompt } = await import('./defaults')
+    const sharedBusinessPrompt = 'Gynocci custom instructions '.repeat(400)
+
+    const p1 = buildSystemPrompt({
+      userPrompt: sharedBusinessPrompt,
+      mode: 'auto_reply',
+      contact: { name: 'Priya', city: 'Jaipur' },
+      latestUserMsg: 'Mujhe PCOD ki samasya hai',
+      knowledge: ['Clinic opens at 10 AM'],
+    })
+
+    const p2 = buildSystemPrompt({
+      userPrompt: sharedBusinessPrompt,
+      mode: 'auto_reply',
+      contact: { name: 'Rajesh', city: 'Lucknow' },
+      latestUserMsg: 'Fees kitni hai?',
+      knowledge: ['Registration fee is 499'],
+    })
+
+    let commonPrefixLen = 0
+    while (commonPrefixLen < p1.length && commonPrefixLen < p2.length && p1[commonPrefixLen] === p2[commonPrefixLen]) {
+      commonPrefixLen++
+    }
+
+    // Static rules + full userPrompt must sit at the front so OpenAI prompt caching (>=1024 tokens) hits
+    expect(commonPrefixLen).toBeGreaterThan(20000)
+    expect(p1).toContain(sharedBusinessPrompt.trim())
+    expect(p1).toContain('Clinic opens at 10 AM')
+    expect(p2).toContain('Registration fee is 499')
+  })
 })
