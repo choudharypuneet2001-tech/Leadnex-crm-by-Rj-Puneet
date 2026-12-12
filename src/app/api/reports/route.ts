@@ -159,27 +159,27 @@ export async function GET(request: Request) {
         ai_generated: boolean | null;
       }>(
         'reports.human_agent_messages',
-        (rangeFrom, rangeTo, withCount) => {
-          let q = accountId
-            ? adminDb
-                .from('messages')
-                .select(
-                  'conversation_id, sender_id, ai_generated, conversations!inner(account_id)',
-                  withCount ? { count: 'exact' } : undefined,
-                )
-                .eq('conversations.account_id', accountId)
-            : adminDb
-                .from('messages')
-                .select('conversation_id, sender_id, ai_generated', withCount ? { count: 'exact' } : undefined);
-          q = q
+        (rangeFrom, rangeTo, withCount) =>
+          adminDb
+            .from('messages')
+            .select('conversation_id, sender_id, ai_generated', withCount ? { count: 'exact' } : undefined)
             .eq('sender_type', 'agent')
             .order('created_at', { ascending: false })
-            .range(rangeFrom, rangeTo);
-          return q;
-        },
+            .range(rangeFrom, rangeTo),
         50000,
-      ),
+      ).catch((err) => {
+        console.warn('[reports API] human_agent_messages fallback (non-fatal):', err);
+        return [] as {
+          conversation_id: string;
+          sender_id: string | null;
+          ai_generated: boolean | null;
+        }[];
+      }),
     ]);
+
+    const validConvIds = new Set(
+      (convData as unknown as MisConversationInput[]).map((c) => c.id),
+    );
 
     const customerChatByConvId: Record<string, string> = {};
     for (const msg of customerMsgsData) {
@@ -198,6 +198,7 @@ export async function GET(request: Request) {
     > = {};
     for (const msg of humanAgentMsgsData) {
       if (!msg.conversation_id) continue;
+      if (accountId && !validConvIds.has(msg.conversation_id)) continue;
       if (msg.ai_generated === true) continue;
       const existing = humanRepliesByConvId[msg.conversation_id] || {
         hasReply: true,
