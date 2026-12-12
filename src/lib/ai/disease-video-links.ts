@@ -184,6 +184,166 @@ export const DEFAULT_DISEASE_VIDEOS: DiseaseVideoEntry[] = [
     treatmentApproachHindi:
       'प्रत्येक मरीज का व्यक्तिगत केस अध्ययन, नाड़ी व जिह्वा परीक्षण, और 100% शुद्ध प्राकृतिक उपचार।',
   },
+  {
+    category: 'pid_pelvic_inflammatory_disease',
+    keywords: [
+      'pid',
+      'pelvic inflammatory disease',
+      'पेल्विक इंफ्लेमेटरी डिजीज',
+      'गर्भाशय में सूजन',
+    ],
+    diseaseNameHindi: 'पेल्विक इंफ्लेमेटरी डिजीज (PID)',
+    title: 'PID पेल्विक इंफ्लेमेटरी डिजीज का आयुर्वेदिक इलाज',
+    youtubeUrl: 'https://www.instagram.com/p/DU7Ko7lgsRx/',
+    emotionalHookHindi:
+      'बहन, PID यानी पेल्विक इंफ्लेमेटरी डिजीज की समस्या को नजरअंदाज न करें। समय पर इलाज न होने पर यह गंभीर समस्या बन सकती है। यह वीडियो देखें और सही मार्गदर्शन लें:',
+    clinicalReasonHindi:
+      'पेल्विक क्षेत्र में बैक्टीरियल संक्रमण और सूजन से गर्भाशय, फैलोपियन ट्यूब और ओवरी प्रभावित होते हैं।',
+    treatmentApproachHindi:
+      'आयुर्वेद में सूजनरोधी औषधियों और पेल्विक शोधन से संक्रमण को दूर करके प्रजनन अंगों को स्वस्थ किया जाता है।',
+  },
+  {
+    category: 'habitual_abortion',
+    keywords: [
+      'habitual abortion',
+      'बार-बार गर्भपात',
+      'गर्भपात',
+      'मिसकैरेज',
+    ],
+    diseaseNameHindi: 'बार-बार गर्भपात (Habitual Abortion)',
+    title: 'बार-बार गर्भपात होने के कारण और आयुर्वेदिक इलाज',
+    youtubeUrl: 'https://www.instagram.com/p/DYtNUO2kn1N/',
+    emotionalHookHindi:
+      'नमस्ते मैम, बार-बार गर्भपात (Habitual Abortion) की समस्या के बारे में इस वीडियो में महत्वपूर्ण जानकारी दी गई है। कृपया इसे देखें। आपकी समस्या के अनुसार उचित मार्गदर्शन के लिए डॉक्टर से परामर्श लें।',
+    clinicalReasonHindi:
+      'हार्मोनल असंतुलन, गर्भाशय की कमजोरी, या क्रोमोसोमल असामान्यता के कारण बार-बार गर्भपात हो सकता है।',
+    treatmentApproachHindi:
+      'आयुर्वेद में गर्भाशय को मजबूत करने वाली औषधियों और हार्मोनल संतुलन से बार-बार गर्भपात की समस्या को दूर किया जाता है।',
+  },
+  {
+    category: 'female_infertility',
+    keywords: [
+      'female infertility',
+      'महिला बांझपन',
+      'महिला में बांझपन',
+      'महिला गर्भधारण समस्या',
+    ],
+    diseaseNameHindi: 'महिला बांझपन (Female Infertility)',
+    title: 'महिला बांझपन के कारण और नेचुरल गर्भधारण का तरीका',
+    youtubeUrl: 'https://www.instagram.com/p/DgBhYXhoI6s/',
+    emotionalHookHindi:
+      'महिला बांझपन की समस्या से परेशान हैं? यह वीडियो देखें और प्राकृतिक तरीके से गर्भधारण का सही रास्ता जानें:',
+    clinicalReasonHindi:
+      'ओवुलेशन न होना, फैलोपियन ट्यूब ब्लॉकेज, या हार्मोनल असंतुलन महिला बांझपन के मुख्य कारण हैं।',
+    treatmentApproachHindi:
+      'आयुर्वेद में ओवुलेशन सुधारने और गर्भाशय को गर्भधारण के लिए तैयार करने वाले उपाय किए जाते हैं।',
+  },
+  {
+    category: 'egg_quality_low_amh',
+    keywords: [
+      'egg quality',
+      'लो एएमएच',
+      'low amh',
+      'एग क्वालिटी',
+      'कम अंडे',
+    ],
+    diseaseNameHindi: 'एग क्वालिटी / लो एएमएच',
+    title: 'एग क्वालिटी सुधारें और लो एएमएच में भी गर्भधारण संभव',
+    youtubeUrl: 'https://www.instagram.com/p/DY07splGExP/',
+    emotionalHookHindi:
+      'एग क्वालिटी कम है या एएमएच लो है? हिम्मत मत हारें, प्राकृतिक तरीके से अंडों की गुणवत्ता सुधारी जा सकती है। यह वीडियो देखें:',
+    clinicalReasonHindi:
+      'उम्र, तनाव या पोषण की कमी से ओवेरियन रिजर्व और अंडों की गुणवत्ता कम हो जाती है।',
+    treatmentApproachHindi:
+      'आयुर्वेद में ओवेरियन रिजुविनेशन और रसायन हर्ब्स से अंडों की गुणवत्ता सुधारी जाती है।',
+  },
+  {
+    category: 'ovulation',
+    keywords: ['ovulation', 'अंडोत्सर्ग', 'ओवुलेशन', 'अंडा नहीं निकलना'],
+    diseaseNameHindi: 'अंडोत्सर्ग समस्या (Ovulation)',
+    title: 'ओवुलेशन न होने या देरी से होने पर क्या करें? आयुर्वेदिक समाधान',
+    youtubeUrl: 'https://www.instagram.com/p/DYi5jMeDHjT/',
+    emotionalHookHindi:
+      'अंडे समय पर नहीं निकलते या ओवुलेशन में देरी होती है? यह वीडियो देखें और समाधान जानें:',
+    clinicalReasonHindi:
+      'हार्मोनल असंतुलन, तनाव या ओवरी की कमजोरी से ओवुलेशन समय पर नहीं होता।',
+    treatmentApproachHindi:
+      'आयुर्वेद में हार्मोनल संतुलन और ओवरी पोषण से ओवुलेशन को नियमित किया जाता है।',
+  },
+  {
+    category: 'hormonal_imbalance',
+    keywords: [
+      'hormonal imbalance',
+      'हार्मोनल असंतुलन',
+      'हार्मोन की समस्या',
+    ],
+    diseaseNameHindi: 'हार्मोनल असंतुलन (Hormonal Imbalance)',
+    title: 'हार्मोनल असंतुलन को प्राकृतिक रूप से कैसे सुधारें',
+    youtubeUrl: 'https://www.instagram.com/p/DYTeBx-kSCi/',
+    emotionalHookHindi:
+      'हार्मोनल असंतुलन के कारण पीरियड्स, मूड और स्वास्थ्य प्रभावित हो रहा है? यह वीडियो देखें:',
+    clinicalReasonHindi:
+      'एस्ट्रोजन, प्रोजेस्टेरोन और अन्य हार्मोन्स के असंतुलन से मासिक चक्र और प्रजनन क्षमता प्रभावित होती है।',
+    treatmentApproachHindi:
+      'आयुर्वेद में रसायन औषधियों और डाइट करेक्शन से हार्मोन्स को प्राकृतिक रूप से संतुलित किया जाता है।',
+  },
+  {
+    category: 'thyroid',
+    keywords: ['thyroid', 'थायरॉइड', 'थाइरॉइड', 'हाइपोथायरॉइड'],
+    diseaseNameHindi: 'थायरॉइड समस्या (Thyroid)',
+    title: 'थायरॉइड को प्राकृतिक रूप से कैसे नियंत्रित करें',
+    youtubeUrl: 'https://www.instagram.com/p/DX5s2UZlb8E/',
+    emotionalHookHindi:
+      'थायरॉइड की समस्या से वजन, पीरियड्स और ऊर्जा प्रभावित हो रही है? यह वीडियो देखें:',
+    clinicalReasonHindi:
+      'थायरॉइड ग्रंथि का कम या अधिक कार्य करना मेटाबॉलिज्म और प्रजनन स्वास्थ्य को प्रभावित करता है।',
+    treatmentApproachHindi:
+      'आयुर्वेद में थायरॉइड ग्रंथि को संतुलित करने वाली औषधियां और जीवनशैली में बदलाव सुझाए जाते हैं।',
+  },
+  {
+    category: 'ed_erectile_dysfunction',
+    keywords: ['ed', 'erectile dysfunction', 'नपुंसकता', 'शीघ्रपतन नहीं'],
+    diseaseNameHindi: 'इरेक्टाइल डिसफंक्शन (ED)',
+    title: 'पूरुषों में यौन समस्या (ED) का आयुर्वेदिक इलाज',
+    youtubeUrl: '',
+    emotionalHookHindi:
+      'पुरुषों में यौन कमजोरी या इरेक्टाइल डिसफंक्शन की समस्या पर यह वीडियो जल्द जोड़ा जाएगा।',
+    clinicalReasonHindi:
+      'तनाव, मधुमेह, रक्त संचार की कमी या हार्मोनल असंतुलन से ED की समस्या होती है।',
+    treatmentApproachHindi:
+      'आयुर्वेदिक वाजीकरण और शुक्र धातु पोषक रसायन से यौन क्षमता में सुधार किया जाता है।',
+  },
+  {
+    category: 'premature_ejaculation',
+    keywords: [
+      'premature ejaculation',
+      'शीघ्रपतन',
+      'शीघ्र स्खलन',
+      'पुरुष यौन समस्या',
+    ],
+    diseaseNameHindi: 'शीघ्रपतन (Premature Ejaculation)',
+    title: 'शीघ्रपतन का प्राकृतिक और आयुर्वेदिक इलाज',
+    youtubeUrl: '',
+    emotionalHookHindi:
+      'शीघ्रपतन की समस्या से परेशान हैं? यह वीडियो जल्द जोड़ा जाएगा और समाधान बताया जाएगा।',
+    clinicalReasonHindi:
+      'तनाव, अधिक उत्तेजना या तंत्रिका तंत्र की कमजोरी से शीघ्रपतन होता है।',
+    treatmentApproachHindi:
+      'आयुर्वेद में शांत करने वाली औषधियों और यौन शक्ति बढ़ाने वाले रसायन से इलाज किया जाता है।',
+  },
+  {
+    category: 'ovary_cyst',
+    keywords: ['ovary cyst', 'ओवरी सिस्ट', 'अंडाशय में सिस्ट', 'चॉकलेट सिस्ट'],
+    diseaseNameHindi: 'ओवरी सिस्ट (Ovary Cyst)',
+    title: 'ओवरी सिस्ट का बिना सर्जरी आयुर्वेदिक इलाज',
+    youtubeUrl: '',
+    emotionalHookHindi:
+      'ओवरी में सिस्ट है? घबराएं नहीं, बिना सर्जरी आयुर्वेद से इलाज संभव है। यह वीडियो जल्द जोड़ा जाएगा।',
+    clinicalReasonHindi:
+      'हार्मोनल असंतुलन के कारण ओवरी में तरल पदार्थ भरी थैली (सिस्ट) बन जाती है।',
+    treatmentApproachHindi:
+      'आयुर्वेद में सूजनरोधी औषधियों और ओवरी शोधन से सिस्ट को प्राकृतिक रूप से खत्म किया जाता है।',
+  },
 ];
 
 // In-memory runtime cache per account
