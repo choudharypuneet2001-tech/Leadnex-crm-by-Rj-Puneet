@@ -456,19 +456,44 @@ export async function dispatchInboundToAiReply(
 
     // Fallback: If model generated a booking receipt in text but bookingConfirmed tag was missing or truncated
     let effectiveBooking = bookingConfirmed
-    if (!effectiveBooking && /सफलतापूर्वक दर्ज|Booking ID:\s*#GYN/i.test(text || '')) {
+    const hasReceiptStructure =
+      (/👤\s*(?:Patient Name|Name|मरीज का नाम):/i.test(text || '') &&
+        /🗓️?\s*(?:Preferred Date|Date & Time|तारीख)/i.test(text || '')) ||
+      /सफलतापूर्वक दर्ज|Booking ID:\s*#GYN|अपॉइंटमेंट विवरण इस प्रकार है|बुकिंग विवरण इस प्रकार है|(?:अपॉइंटमेंट|बुकिंग|appointment).{0,60}(?:बुक कर दी गई|कन्फर्म कर दी गई|booked|confirmed)/i.test(
+        text || '',
+      )
+    if (!effectiveBooking && hasReceiptStructure) {
       const extractReceiptField = (pattern: RegExp) => {
         const m = (text || '').match(pattern)
         return m && m[1] ? m[1].trim() : undefined
       }
 
-      const receiptName = extractReceiptField(/👤\s*Patient Name:\s*([^\n]+)/i) || effectiveName || undefined
-      const receiptPhone = extractReceiptField(/📱\s*Mobile No:\s*([^\n]+)/i) || effectivePhone || undefined
-      const receiptCity = extractReceiptField(/📍\s*City:\s*([^\n]+)/i) || effectiveCity || undefined
-      const receiptAge = extractReceiptField(/🎂\s*Age:\s*([^\n]+)/i) || tracedAge || undefined
-      const receiptDateTime = extractReceiptField(/🗓️\s*Preferred Date & Time:\s*([^\n]+)/i) || undefined
-      const receiptConcern = extractReceiptField(/🩺\s*स्वास्थ्य समस्या:\s*([^\n]+)/i) || tracedConcern || undefined
-      const receiptType = extractReceiptField(/🏥\s*Consultation Type:\s*([^\n]+)/i) || undefined
+      const receiptName =
+        extractReceiptField(/👤\s*(?:Patient Name|Name|मरीज का नाम):\s*([^\n]+)/i) ||
+        effectiveName ||
+        undefined
+      const receiptPhone =
+        extractReceiptField(/📱\s*(?:Mobile No|Mobile|Phone|मोबाइल):\s*([^\n]+)/i) ||
+        effectivePhone ||
+        undefined
+      const receiptCity =
+        extractReceiptField(/📍\s*(?:City|शहर):\s*([^\n]+)/i) ||
+        effectiveCity ||
+        undefined
+      const receiptAge =
+        extractReceiptField(/🎂\s*(?:Age|उम्र):\s*([^\n]+)/i) ||
+        tracedAge ||
+        undefined
+      const receiptDateTime =
+        extractReceiptField(/🗓️?\s*(?:Preferred Date & Time|Preferred Date|Date & Time|तारीख):\s*([^\n]+)/i) ||
+        undefined
+      const receiptConcern =
+        extractReceiptField(/🩺\s*(?:स्वास्थ्य समस्या|Health Concern|Problem):\s*([^\n]+)/i) ||
+        tracedConcern ||
+        undefined
+      const receiptType =
+        extractReceiptField(/🏥\s*(?:Consultation Type|Mode):\s*([^\n]+)/i) ||
+        undefined
 
       let pDate = receiptDateTime
       let pTime = undefined
@@ -487,7 +512,10 @@ export async function dispatchInboundToAiReply(
         preferred_date: pDate,
         preferred_time: pTime,
         health_concern: receiptConcern,
-        consultation_type: receiptType && receiptType.toLowerCase().includes('clinic') ? 'clinic_visit' : 'video_consultation',
+        consultation_type:
+          receiptType && /(?:clinic|क्लिनिक)/i.test(receiptType)
+            ? 'clinic_visit'
+            : 'video_consultation',
       }
     }
 

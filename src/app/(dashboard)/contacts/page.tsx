@@ -70,6 +70,7 @@ import {
   Ban,
   XCircle,
   AlertTriangle,
+  Calendar,
 } from 'lucide-react';
 import { ContactForm } from '@/components/contacts/contact-form';
 import { ContactDetailView } from '@/components/contacts/contact-detail-view';
@@ -354,6 +355,47 @@ function getFormattedPhone(rawPhone?: string | null): string {
   return formatPhoneDisplay(rawPhone);
 }
 
+type ContactsDatePreset = 'all' | 'today' | 'yesterday' | 'tomorrow' | 'custom';
+
+function toIstYmdOffset(dayOffset: number): string {
+  const istMs = Date.now() + 5.5 * 60 * 60 * 1000 + dayOffset * 86400000;
+  const d = new Date(istMs);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function resolveContactsIstDateBounds(
+  preset: ContactsDatePreset,
+  customFrom: string,
+  customTo: string
+): { fromIso: string | null; toIso: string | null; label: string } {
+  if (preset === 'all') {
+    return { fromIso: null, toIso: null, label: 'All Dates' };
+  }
+  if (preset === 'today' || preset === 'yesterday' || preset === 'tomorrow') {
+    const offset = preset === 'today' ? 0 : preset === 'yesterday' ? -1 : 1;
+    const ymd = toIstYmdOffset(offset);
+    return {
+      fromIso: new Date(`${ymd}T00:00:00.000+05:30`).toISOString(),
+      toIso: new Date(`${ymd}T23:59:59.999+05:30`).toISOString(),
+      label: preset === 'today' ? 'Today' : preset === 'yesterday' ? 'Yesterday' : 'Tomorrow',
+    };
+  }
+  const fromIso = customFrom ? new Date(`${customFrom}T00:00:00.000+05:30`).toISOString() : null;
+  const toIso = customTo ? new Date(`${customTo}T23:59:59.999+05:30`).toISOString() : null;
+  const label =
+    customFrom && customTo
+      ? `${customFrom} → ${customTo}`
+      : customFrom
+        ? `From ${customFrom}`
+        : customTo
+          ? `Until ${customTo}`
+          : 'Custom Date';
+  return { fromIso, toIso, label };
+}
+
 export default function ContactsPage() {
   const router = useRouter();
   const t = useTranslations('Contacts.page');
@@ -408,6 +450,11 @@ export default function ContactsPage() {
 
   // Booking status filter: 'all' | 'pending' | 'done' | 'blocked'
   const [bookingStatusFilter, setBookingStatusFilter] = useState<'all' | 'pending' | 'done' | 'blocked'>('all');
+
+  // Created date filter (IST calendar): 'all' | 'today' | 'yesterday' | 'tomorrow' | 'custom'
+  const [datePreset, setDatePreset] = useState<ContactsDatePreset>('all');
+  const [customFromDate, setCustomFromDate] = useState('');
+  const [customToDate, setCustomToDate] = useState('');
 
   // Follow-up Notes Modal state
   const [noteModalOpen, setNoteModalOpen] = useState(false);
@@ -481,20 +528,18 @@ export default function ContactsPage() {
     const from = page * PAGE_SIZE;
     const to = from + PAGE_SIZE - 1;
     const term = search.trim();
+    const { fromIso, toIso } = resolveContactsIstDateBounds(datePreset, customFromDate, customToDate);
 
     let contactRows: Contact[];
     let count: number;
 
     if (selectedTagIds.length > 0) {
-      // Tag filter active — resolve it server-side (join + distinct +
-      // windowed total count + pagination) so a tag covering many
-      // contacts can't silently truncate the result or overflow an IN
-      // clause. See migration 025_filter_contacts_by_tags.
+      const hasDateBounds = Boolean(fromIso || toIso);
       const { data, error } = await supabase.rpc('filter_contacts_by_tags', {
         p_tag_ids: selectedTagIds,
         p_search: term || null,
-        p_limit: PAGE_SIZE,
-        p_offset: from,
+        p_limit: hasDateBounds ? 10000 : PAGE_SIZE,
+        p_offset: hasDateBounds ? 0 : from,
       });
       if (seq !== fetchSeq.current) return; // superseded by a newer fetch
       if (error) {
@@ -503,8 +548,22 @@ export default function ContactsPage() {
         return;
       }
       const rows = (data ?? []) as { contact: Contact; total_count: number }[];
-      contactRows = rows.map((r) => r.contact);
-      count = rows.length > 0 ? Number(rows[0].total_count) : 0;
+      let matchedContacts = rows.map((r) => r.contact);
+      if (hasDateBounds) {
+        const fromMs = fromIso ? new Date(fromIso).getTime() : null;
+        const toMs = toIso ? new Date(toIso).getTime() : null;
+        matchedContacts = matchedContacts.filter((c) => {
+          const ts = new Date(c.created_at).getTime();
+          if (fromMs !== null && ts < fromMs) return false;
+          if (toMs !== null && ts > toMs) return false;
+          return true;
+        });
+        count = matchedContacts.length;
+        contactRows = matchedContacts.slice(from, to + 1);
+      } else {
+        contactRows = matchedContacts;
+        count = rows.length > 0 ? Number(rows[0].total_count) : 0;
+      }
     } else {
       let query = supabase
         .from('contacts')
@@ -515,6 +574,12 @@ export default function ContactsPage() {
       if (term) {
         const like = `%${term}%`;
         query = query.or(`name.ilike.${like},phone.ilike.${like},email.ilike.${like},ad_name.ilike.${like},ad_id.ilike.${like}`);
+      }
+      if (fromIso) {
+        query = query.gte('created_at', fromIso);
+      }
+      if (toIso) {
+        query = query.lte('created_at', toIso);
       }
 
       const { data, count: exactCount, error } = await query;
@@ -631,7 +696,7 @@ export default function ContactsPage() {
 
     setContacts(enriched);
     setLoading(false);
-  }, [supabase, page, search, selectedTagIds, tagsMap, t]);
+  }, [supabase, page, search, selectedTagIds, datePreset, customFromDate, customToDate, tagsMap, t]);
 
   // Load-once-on-mount-ish data fetches. Each setter inside runs
   // inside an async promise completion (Supabase await), not
@@ -1083,6 +1148,8 @@ export default function ContactsPage() {
       const term = search.trim();
       let exportContactRows: Contact[] = [];
 
+      const { fromIso, toIso } = resolveContactsIstDateBounds(datePreset, customFromDate, customToDate);
+
       if (selectedTagIds.length > 0) {
         // Tag filter active - fetch all contacts matching active tags
         const { data, error } = await supabase.rpc('filter_contacts_by_tags', {
@@ -1094,6 +1161,16 @@ export default function ContactsPage() {
         if (error) throw error;
         const rows = (data ?? []) as { contact: Contact; total_count: number }[];
         exportContactRows = rows.map((r) => r.contact);
+        if (fromIso || toIso) {
+          const fromMs = fromIso ? new Date(fromIso).getTime() : null;
+          const toMs = toIso ? new Date(toIso).getTime() : null;
+          exportContactRows = exportContactRows.filter((c) => {
+            const ts = new Date(c.created_at).getTime();
+            if (fromMs !== null && ts < fromMs) return false;
+            if (toMs !== null && ts > toMs) return false;
+            return true;
+          });
+        }
       } else {
         // Fetch all contacts matching search query
         let query = supabase
@@ -1105,6 +1182,12 @@ export default function ContactsPage() {
         if (term) {
           const like = `%${term}%`;
           query = query.or(`name.ilike.${like},phone.ilike.${like},email.ilike.${like},ad_name.ilike.${like},ad_id.ilike.${like}`);
+        }
+        if (fromIso) {
+          query = query.gte('created_at', fromIso);
+        }
+        if (toIso) {
+          query = query.lte('created_at', toIso);
         }
 
         const { data, error } = await query;
@@ -1495,6 +1578,104 @@ export default function ContactsPage() {
                 )}
               </PopoverContent>
             </Popover>
+
+            {/* Date Filter: All Dates | Today | Yesterday | Tomorrow | Custom Calendar */}
+            <Popover>
+              <PopoverTrigger
+                render={
+                  <Button
+                    variant={datePreset !== 'all' ? 'secondary' : 'outline'}
+                    className={cn(
+                      'border-border shrink-0 gap-1.5',
+                      datePreset !== 'all'
+                        ? 'bg-primary/10 border-primary/40 text-primary font-semibold'
+                        : 'text-muted-foreground hover:bg-muted'
+                    )}
+                  />
+                }
+              >
+                <Calendar className="size-4" />
+                <span>
+                  {resolveContactsIstDateBounds(datePreset, customFromDate, customToDate).label}
+                </span>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-72 p-3 space-y-3">
+                <div className="flex items-center justify-between border-b border-border pb-2">
+                  <span className="text-xs font-semibold text-foreground">Filter by Created Date (IST)</span>
+                  {datePreset !== 'all' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDatePreset('all');
+                        setCustomFromDate('');
+                        setCustomToDate('');
+                        setPage(0);
+                      }}
+                      className="text-xs text-muted-foreground hover:text-foreground cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      { id: 'all', label: 'All Dates' },
+                      { id: 'today', label: 'Today' },
+                      { id: 'yesterday', label: 'Yesterday' },
+                      { id: 'tomorrow', label: 'Tomorrow' },
+                    ] as const
+                  ).map((opt) => (
+                    <Button
+                      key={opt.id}
+                      type="button"
+                      size="sm"
+                      variant={datePreset === opt.id ? 'default' : 'outline'}
+                      onClick={() => {
+                        setDatePreset(opt.id);
+                        setPage(0);
+                      }}
+                      className="h-7 text-xs justify-start cursor-pointer"
+                    >
+                      {opt.label}
+                    </Button>
+                  ))}
+                </div>
+                <div className="space-y-2 pt-1 border-t border-border">
+                  <span className="text-[11px] font-medium text-muted-foreground block">
+                    Custom Calendar Range:
+                  </span>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="text-[10px] text-muted-foreground block mb-1">From</label>
+                      <Input
+                        type="date"
+                        value={customFromDate}
+                        onChange={(e) => {
+                          setCustomFromDate(e.target.value);
+                          setDatePreset('custom');
+                          setPage(0);
+                        }}
+                        className="h-7 text-xs px-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] text-muted-foreground block mb-1">To</label>
+                      <Input
+                        type="date"
+                        value={customToDate}
+                        onChange={(e) => {
+                          setCustomToDate(e.target.value);
+                          setDatePreset('custom');
+                          setPage(0);
+                        }}
+                        className="h-7 text-xs px-2"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </PopoverContent>
+            </Popover>
           </div>
         </div>
 
@@ -1596,7 +1777,7 @@ export default function ContactsPage() {
               <TableHead className="text-muted-foreground hidden sm:table-cell">City / Location</TableHead>
               <TableHead className="text-muted-foreground hidden lg:table-cell">Meta Ad Source</TableHead>
               <TableHead className="text-muted-foreground hidden xl:table-cell">{t('tableColumns.email')}</TableHead>
-              <TableHead className="text-muted-foreground hidden 2xl:table-cell">{t('tableColumns.createdAt')}</TableHead>
+              <TableHead className="text-muted-foreground hidden lg:table-cell">{t('tableColumns.createdAt')}</TableHead>
               <TableHead className="text-muted-foreground w-12 text-right">Actions</TableHead>
             </TableRow>
           </TableHeader>
@@ -1947,12 +2128,23 @@ export default function ContactsPage() {
                   <TableCell className="text-muted-foreground hidden xl:table-cell text-sm">
                     {contact.email || <span className="text-muted-foreground">-</span>}
                   </TableCell>
-                  <TableCell className="text-muted-foreground text-xs hidden 2xl:table-cell">
-                    {new Date(contact.created_at).toLocaleDateString('en-US', {
-                      month: 'short',
-                      day: 'numeric',
-                      year: 'numeric',
-                    })}
+                  <TableCell className="text-muted-foreground text-xs hidden lg:table-cell whitespace-nowrap">
+                    <div>
+                      {new Date(contact.created_at).toLocaleDateString('en-IN', {
+                        timeZone: 'Asia/Kolkata',
+                        day: '2-digit',
+                        month: 'short',
+                        year: 'numeric',
+                      })}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground/80 mt-0.5">
+                      {new Date(contact.created_at).toLocaleTimeString('en-IN', {
+                        timeZone: 'Asia/Kolkata',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        hour12: true,
+                      })}
+                    </div>
                   </TableCell>
                   <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
                     <DropdownMenu>

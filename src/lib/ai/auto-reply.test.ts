@@ -1341,4 +1341,38 @@ describe('Conversation history extraction helpers', () => {
       vi.useRealTimers()
     }
   })
+
+  it('saves booking to DB even when AI outputs "अपॉइंटमेंट विवरण इस प्रकार है" without Booking ID or BOOKING_CONFIRMED tag', async () => {
+    h.state.bookingInserts = []
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'Lucknow se hu, Anita Bharati, 9140365912, conceiving issue hai' },
+      { role: 'assistant', content: 'किस समय क्लिनिक आना चाहेंगी?' },
+      { role: 'user', content: '12-1pm' },
+    ])
+    h.generateReply.mockResolvedValue({
+      text:
+        'बहुत अच्छे! आपकी अपॉइंटमेंट रविवार (13 दिसंबर) को दोपहर 12:00 बजे से 1:00 बजे के बीच के लिए बुक कर दी गई है। 🎉\n' +
+        '📋 अपॉइंटमेंट विवरण इस प्रकार है:\n' +
+        '👤 Patient Name: Anita Bharati\n' +
+        '📱 Mobile No: 9140365912\n' +
+        '📍 City: Lucknow\n' +
+        '🏥 Consultation Type: Clinic Visit\n' +
+        '🗓️ Preferred Date & Time: 13 December 2026 (Sunday), 12:00 PM\n' +
+        '🩺 स्वास्थ्य समस्या: गर्भधारण न होना / इनफर्टिलिटी',
+      handoff: false,
+      usage: null,
+      contactUpdate: null,
+      bookingConfirmed: null,
+    })
+
+    await dispatchInboundToAiReply({ ...ARGS, accountId: 'acct-receipt-anita' })
+
+    expect(h.state.bookingInserts).toHaveLength(1)
+    expect(h.state.bookingInserts[0]).toMatchObject({
+      patient_name: 'Anita Bharati',
+      phone: '9140365912',
+      city: 'Lucknow',
+      consultation_type: 'clinic_visit',
+    })
+  })
 })

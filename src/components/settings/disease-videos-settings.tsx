@@ -16,6 +16,8 @@ import {
   Link as LinkIcon,
   Search,
   Copy,
+  Pencil,
+  Check,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -45,6 +47,7 @@ export function DiseaseVideosSettings() {
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
+  const [editingCategory, setEditingCategory] = useState<string | null>(null);
 
   // CSV Paste Modal state
   const [csvModalOpen, setCsvModalOpen] = useState(false);
@@ -79,11 +82,20 @@ export function DiseaseVideosSettings() {
     void fetchVideos();
   }, []);
 
+  // Update any text field for a single category
+  const handleUpdateField = (
+    category: string,
+    field: 'youtubeUrl' | 'diseaseNameHindi' | 'title' | 'emotionalHookHindi',
+    value: string
+  ) => {
+    setVideos((prev) =>
+      prev.map((v) => (v.category === category ? { ...v, [field]: value } : v))
+    );
+  };
+
   // Update URL for a single category
   const handleUpdateUrl = (category: string, newUrl: string) => {
-    setVideos((prev) =>
-      prev.map((v) => (v.category === category ? { ...v, youtubeUrl: newUrl } : v))
-    );
+    handleUpdateField(category, 'youtubeUrl', newUrl);
   };
 
   // Save changes to DB
@@ -419,19 +431,70 @@ export function DiseaseVideosSettings() {
             >
               <CardHeader className="p-4 pb-2">
                 <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <h3 className="font-semibold text-sm text-foreground flex items-center gap-1.5">
-                      {entry.diseaseNameHindi}
-                      {hasLink && <CheckCircle2 className="size-3.5 text-emerald-500" />}
-                    </h3>
-                    <div className="text-[11px] text-muted-foreground mt-0.5 line-clamp-1">
-                      {entry.title || entry.category}
-                    </div>
+                  <div className="min-w-0 flex-1">
+                    {editingCategory === entry.category ? (
+                      <div className="space-y-1.5 pr-2">
+                        <Input
+                          value={entry.diseaseNameHindi}
+                          onChange={(e) =>
+                            handleUpdateField(entry.category, 'diseaseNameHindi', e.target.value)
+                          }
+                          placeholder="बीमारी का नाम (Hindi / Hinglish)"
+                          className="h-8 text-xs font-semibold"
+                        />
+                        <Input
+                          value={entry.title || ''}
+                          onChange={(e) =>
+                            handleUpdateField(entry.category, 'title', e.target.value)
+                          }
+                          placeholder="Subtitle / Description"
+                          className="h-7 text-[11px]"
+                        />
+                      </div>
+                    ) : (
+                      <>
+                        <h3 className="font-semibold text-sm text-foreground flex items-center gap-1.5">
+                          {entry.diseaseNameHindi}
+                          {hasLink && <CheckCircle2 className="size-3.5 text-emerald-500" />}
+                        </h3>
+                        <div className="text-[11px] text-muted-foreground mt-0.5 line-clamp-1">
+                          {entry.title || entry.category}
+                        </div>
+                      </>
+                    )}
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1 shrink-0">
                     <Badge variant="secondary" className="text-[10px] font-mono">
                       {entry.category}
                     </Badge>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      onClick={() => {
+                        if (editingCategory === entry.category) {
+                          setEditingCategory(null);
+                          void handleSave();
+                        } else {
+                          setEditingCategory(entry.category);
+                        }
+                      }}
+                      className={`size-6 cursor-pointer ${
+                        editingCategory === entry.category
+                          ? 'text-emerald-600 hover:text-emerald-700 hover:bg-emerald-500/10'
+                          : 'text-muted-foreground hover:text-primary hover:bg-primary/10'
+                      }`}
+                      title={
+                        editingCategory === entry.category
+                          ? 'बदलाव सेव करें (Save)'
+                          : 'नाम और मैसेज एडिट करें (Edit)'
+                      }
+                    >
+                      {editingCategory === entry.category ? (
+                        <Check className="size-3.5" />
+                      ) : (
+                        <Pencil className="size-3" />
+                      )}
+                    </Button>
                     <Button
                       variant="ghost"
                       size="icon"
@@ -471,13 +534,55 @@ export function DiseaseVideosSettings() {
                   />
                 </div>
 
-                {/* Emotional Hook Preview */}
+                {/* Emotional Hook (Editable) */}
                 <div className="rounded-md bg-muted/50 p-2.5 text-[11px] text-muted-foreground border border-border/50">
-                  <div className="font-medium text-foreground text-[11px] mb-1 flex items-center gap-1">
-                    <Sparkles className="size-3 text-rose-500" />
-                    मरीज को जाने वाला भावनात्मक मैसेज:
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <div className="font-medium text-foreground text-[11px] flex items-center gap-1">
+                      <Sparkles className="size-3 text-rose-500" />
+                      मरीज को जाने वाला भावनात्मक मैसेज:
+                    </div>
+                    {editingCategory !== entry.category ? (
+                      <button
+                        type="button"
+                        onClick={() => setEditingCategory(entry.category)}
+                        className="text-[11px] text-primary hover:underline inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Pencil className="size-2.5" />
+                        Edit Message
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingCategory(null);
+                          void handleSave();
+                        }}
+                        className="text-[11px] font-semibold text-emerald-600 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Check className="size-3" />
+                        Done &amp; Save
+                      </button>
+                    )}
                   </div>
-                  <p className="line-clamp-2 italic">{entry.emotionalHookHindi}</p>
+                  {editingCategory === entry.category ? (
+                    <Textarea
+                      rows={3}
+                      value={entry.emotionalHookHindi || ''}
+                      onChange={(e) =>
+                        handleUpdateField(entry.category, 'emotionalHookHindi', e.target.value)
+                      }
+                      placeholder="मरीज को जाने वाला भावनात्मक मैसेज यहाँ लिखें..."
+                      className="text-xs bg-background mt-1"
+                    />
+                  ) : (
+                    <p
+                      onClick={() => setEditingCategory(entry.category)}
+                      className="line-clamp-2 italic cursor-pointer hover:text-foreground transition-colors"
+                      title="Edit karne ke liye click karein"
+                    >
+                      {entry.emotionalHookHindi}
+                    </p>
+                  )}
                 </div>
               </CardContent>
             </Card>

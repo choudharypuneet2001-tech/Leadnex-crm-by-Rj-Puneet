@@ -98,40 +98,58 @@ export function AiThreadBanner({
   }, [accountId]);
 
   const toggle = useCallback(
-    async (paused: boolean) => {
+    async (nextPaused: boolean) => {
+      const prevPaused = paused;
       setBusy(true);
+      // Optimistically flip immediately so UI responds in 0ms without waiting for server round-trip
+      setPaused(nextPaused);
+      onChange?.({
+        ai_autoreply_disabled: nextPaused,
+        ...(nextPaused
+          ? currentUserId
+            ? { assigned_agent_id: currentUserId }
+            : {}
+          : { assigned_agent_id: null }),
+      });
+
       try {
         const res = await fetch(`/api/ai/autoreply/${conversationId}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           // "Take over" also assigns the thread to the acting agent.
-          body: JSON.stringify({ paused, assign_to_me: paused }),
+          body: JSON.stringify({ paused: nextPaused, assign_to_me: nextPaused }),
         });
         if (!res.ok) {
+          setPaused(prevPaused);
+          onChange?.({
+            ai_autoreply_disabled: prevPaused,
+            ...(prevPaused
+              ? currentUserId
+                ? { assigned_agent_id: currentUserId }
+                : {}
+              : { assigned_agent_id: assignedAgentId ?? null }),
+          });
           const j = await res.json().catch(() => ({}));
           toast.error(j?.error ?? t("updateError"));
           return;
         }
-        setPaused(paused);
+        toast.success(nextPaused ? t("tookOver") : t("resumed"));
+      } catch {
+        setPaused(prevPaused);
         onChange?.({
-          ai_autoreply_disabled: paused,
-          // Take over assigns to the acting agent; resume releases only
-          // the caller's own assignment. The realtime UPDATE reconciles
-          // the exact value either way.
-          ...(paused
+          ai_autoreply_disabled: prevPaused,
+          ...(prevPaused
             ? currentUserId
               ? { assigned_agent_id: currentUserId }
               : {}
-            : { assigned_agent_id: null }),
+            : { assigned_agent_id: assignedAgentId ?? null }),
         });
-        toast.success(paused ? t("tookOver") : t("resumed"));
-      } catch {
         toast.error(t("networkError"));
       } finally {
         setBusy(false);
       }
     },
-    [conversationId, currentUserId, onChange, t],
+    [assignedAgentId, conversationId, currentUserId, onChange, paused, t],
   );
 
   // Account has no auto-reply → nothing to show. (Still loading → nothing.)

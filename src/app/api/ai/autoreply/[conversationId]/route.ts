@@ -46,24 +46,6 @@ export async function POST(request: Request, { params }: Params) {
     const paused = body.paused as boolean
     const assignToMe = body.assign_to_me === true
 
-    // Confirm the conversation is in the caller's account before writing.
-    const { data: conv, error: convErr } = await supabase
-      .from('conversations')
-      .select('id')
-      .eq('id', conversationId)
-      .eq('account_id', accountId)
-      .maybeSingle()
-    if (convErr) {
-      console.error('[ai/autoreply] conversation lookup error:', convErr)
-      return NextResponse.json(
-        { error: 'Failed to load conversation' },
-        { status: 500 },
-      )
-    }
-    if (!conv) {
-      return NextResponse.json({ error: 'Conversation not found' }, { status: 404 })
-    }
-
     const update: Record<string, unknown> = { ai_autoreply_disabled: paused }
 
     if (paused) {
@@ -71,32 +53,30 @@ export async function POST(request: Request, { params }: Params) {
     } else {
       // Resuming hands the thread *back to the bot*. Clear the pause and
       // the handoff note, and — crucially — release ANY assignment, not
-      // just the caller's own: the auto-reply eligibility gate stands
-      // down whenever a human is assigned, so leaving a stale assignee
-      // (e.g. the agent a prior handoff routed to) would silently keep
-      // the bot muted and make "Resume AI" a no-op. This is the explicit
-      // choice to let the bot own the thread again.
+      // just the caller's own.
       update.assigned_agent_id = null
-      // Give the bot a fresh reply budget on this thread. This is a
-      // deliberate, manual, rate-limited action (not automatable), so it
-      // can't be used to bypass the per-conversation cap at scale — it's
-      // a human choosing to re-engage the assistant.
       update.ai_reply_count = 0
       update.ai_handoff_summary = null
     }
 
     const adminDb = supabaseAdmin() ?? supabase
-    const { error: upErr } = await adminDb
+    const { data: updatedConv, error: upErr } = await adminDb
       .from('conversations')
       .update(update)
       .eq('id', conversationId)
       .eq('account_id', accountId)
+      .select('id')
+      .maybeSingle()
+
     if (upErr) {
       console.error('[ai/autoreply] update error:', upErr)
       return NextResponse.json(
-        { error: 'Failed to update conversation' },
+        { error: 'Failed to update AI auto-reply state' },
         { status: 500 },
       )
+    }
+    if (!updatedConv) {
+      return NextResponse.json({ error: 'Conversation not found' }, { status: 404 })
     }
 
     return NextResponse.json({ success: true, paused })
