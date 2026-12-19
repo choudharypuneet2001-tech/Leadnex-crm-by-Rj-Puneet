@@ -1256,21 +1256,42 @@ export async function dispatchInboundToAiReply(
 
     // Programmatic Guard for Tuesday Clinic Closure (Kolkata, Amritsar, Delhi, Rewari, Ludhiana, Patna, Ranchi, Lucknow):
     // Hisar and Jaipur remain open all 7 days!
+    // Also guards against LLM hallucinating Tuesday closure when patient's requested date (e.g. "Kl") is NOT Tuesday.
     const locationForTuesdayCheck = finalCity || tracedCity || ''
+    const parsedUserRequestedDate = parseCalendarDateIST(userMsg)
+    const prevAssistantText =
+      messages
+        .slice()
+        .reverse()
+        .find((m) => m.role === 'assistant')?.content || ''
+    const isSchedulingTurn =
+      /(?:book|appointment|visit|clinic|time|slot|बुक|आना|आऊँ|आएंगे|मिलना|अपॉइंटमेंट|कंसल्ट|schedule)/i.test(userMsg) ||
+      /(?:किस दिन|किस समय|कब|date|time|slot|schedule|appointment|बुकिंग|consultation)/i.test(prevAssistantText) ||
+      (Boolean(parsedUserRequestedDate) && userMsg.trim().length <= 40)
+
     if (tuesdayBlockedCity) {
       replyText = formatTuesdayClosedMessage(tuesdayBlockedCity, targetLanguage, tuesdayBlockedDate)
     } else if (
       locationForTuesdayCheck &&
       isTuesdayClosedCity(locationForTuesdayCheck) &&
       (
-        (isDateOnTuesday(userMsg) &&
-          /(?:book|appointment|visit|clinic|time|slot|बुक|आना|आऊँ|आएंगे|मिलना|अपॉइंटमेंट|कंसल्ट|visit|schedule)/i.test(userMsg)) ||
+        (isDateOnTuesday(userMsg) && isSchedulingTurn) ||
         ((/मंगलवार|\btuesday\b|\bmangalvar\b/i.test(replyText)) &&
           /(?:Booking ID|सफलतापूर्वक दर्ज|appointment.*(?:confirm|book)|कन्फर्म|बुक कर दी)/i.test(replyText) &&
           !/(?:बंद रहता है|closed on tuesday|ਬੰਦ ਰਹਿੰਦਾ|বন্ধ থাকে|बंद असते)/i.test(replyText))
       )
     ) {
       replyText = formatTuesdayClosedMessage(locationForTuesdayCheck, targetLanguage, userMsg)
+    } else if (
+      parsedUserRequestedDate &&
+      parsedUserRequestedDate.getDay() !== 2 &&
+      /(?:मंगलवार|\btuesday\b|\bmangalvar\b)/i.test(replyText) &&
+      /(?:बंद रहेगा|बंद रहता|closed on tuesday|\bclosed\b)/i.test(replyText)
+    ) {
+      const actualIstLabel = formatISTDateWithWeekday(parsedUserRequestedDate)
+      replyText = isEnglish
+        ? `Sure! We can schedule your appointment for **${actualIstLabel}**. Please let me know what time between 10:00 AM and 6:30 PM works best for you!`
+        : `जी बिल्कुल! आपका अपॉइंटमेंट **${actualIstLabel}** के लिए बुक किया जा सकता है। 🙏 कृपया बताएं कि आप सुबह 10:00 से शाम 6:30 के बीच किस समय Consultation लेना चाहेंगे?`
     }
 
     // Strict Legal & Medical Prescription Policy Guard:
@@ -2049,36 +2070,36 @@ export function normalizePreferredDate(inputDate?: string | null, referenceNow?:
     return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()} (${DAYS[d.getDay()]})`
   }
 
-  if (lower === 'aaj' || lower === 'today' || trimmed === 'आज') {
+  if (lower === 'aaj' || lower === 'aj' || lower === 'today' || trimmed === 'आज') {
     return `${formatDate(todayIST)} - Aaj`
   }
-  if (lower === 'kal' || lower === 'tomorrow' || trimmed === 'कल') {
+  if (lower === 'kal' || lower === 'kl' || lower === 'kll' || lower === 'tomorrow' || trimmed === 'कल') {
     const tom = new Date(todayIST)
     tom.setDate(tom.getDate() + 1)
     return `${formatDate(tom)} - Kal`
   }
-  if (lower === 'parso' || lower === 'parson' || lower === 'day after tomorrow' || trimmed === 'परसों') {
+  if (lower === 'parso' || lower === 'parson' || lower === 'prso' || lower === 'day after tomorrow' || trimmed === 'परसों') {
     const parso = new Date(todayIST)
     parso.setDate(parso.getDate() + 2)
     return `${formatDate(parso)} - Parso`
   }
 
-  if (/\bnarso\b|\bnarson\b/i.test(lower) || /नरसों/.test(trimmed)) {
+  if (/\b(?:narso|narson|nrso)\b/i.test(lower) || /नरसों/.test(trimmed)) {
     const narso = new Date(todayIST)
     narso.setDate(narso.getDate() + 3)
     return formatDate(narso)
   }
-  if (/\bparso\b/i.test(lower) || /परसों/.test(trimmed)) {
+  if (/\b(?:parso|parson|prso)\b/i.test(lower) || /परसों/.test(trimmed)) {
     const parso = new Date(todayIST)
     parso.setDate(parso.getDate() + 2)
     return formatDate(parso)
   }
-  if ((/\bkal\b/i.test(lower) || /कल/.test(trimmed)) && !/\baaj\b/i.test(lower)) {
+  if ((/\b(?:kal|kl|kll)\b/i.test(lower) || /कल/.test(trimmed)) && !/\b(?:aaj|aj)\b/i.test(lower)) {
     const tom = new Date(todayIST)
     tom.setDate(tom.getDate() + 1)
     return formatDate(tom)
   }
-  if (/\baaj\b/i.test(lower) || /आज/.test(trimmed)) {
+  if (/\b(?:aaj|aj)\b/i.test(lower) || /आज/.test(trimmed)) {
     return formatDate(todayIST)
   }
 

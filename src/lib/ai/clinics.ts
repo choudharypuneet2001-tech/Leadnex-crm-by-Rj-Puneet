@@ -680,23 +680,23 @@ export function parseCalendarDateIST(dateInput?: string | null, referenceNow?: D
   const explicitDate = parseExplicitNumericOrMonthDateIST(text, referenceNow)
   if (explicitDate) return explicitDate
 
-  // 2. Explicit relative words (strict IST priority)
-  if (/\b(?:narso|narson)\b/i.test(lower) || /नरसों/.test(text)) {
+  // 2. Explicit relative words (strict IST priority, including Indian Hinglish shorthands kl/aj/prso)
+  if (/\b(?:narso|narson|nrso)\b/i.test(lower) || /नरसों/.test(text)) {
     const d = new Date(todayIST)
     d.setDate(d.getDate() + 3)
     return d
   }
-  if (/\b(?:parso|parson|day\s+after\s+tomorrow)\b/i.test(lower) || /परसों/.test(text)) {
+  if (/\b(?:parso|parson|prso|day\s+after\s+tomorrow)\b/i.test(lower) || /परसों/.test(text)) {
     const d = new Date(todayIST)
     d.setDate(d.getDate() + 2)
     return d
   }
-  if ((/\b(?:kal|tomorrow)\b/i.test(lower) || /कल/.test(text)) && !/\baaj\b/i.test(lower)) {
+  if ((/\b(?:kal|kl|kll|tomorrow)\b/i.test(lower) || /कल/.test(text)) && !/\b(?:aaj|aj)\b/i.test(lower)) {
     const d = new Date(todayIST)
     d.setDate(d.getDate() + 1)
     return d
   }
-  if (/\b(?:aaj|today)\b/i.test(lower) || /आज/.test(text)) {
+  if (/\b(?:aaj|aj|today)\b/i.test(lower) || /आज/.test(text)) {
     return todayIST
   }
 

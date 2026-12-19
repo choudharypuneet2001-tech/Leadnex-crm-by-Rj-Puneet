@@ -6,7 +6,9 @@ import {
   formatClinicCard,
   formatAllClinicsList,
   formatNoClinicCityMessage,
+  formatISTDateWithWeekday,
   getUpcomingCalendarContext,
+  parseCalendarDateIST,
 } from './clinics'
 import { formatDiseaseVideosForPrompt, type DiseaseVideoEntry } from './disease-video-links'
 
@@ -459,9 +461,18 @@ export function buildSystemPrompt(args: {
   }
 
   // Dynamic per-request context appended AFTER static prefix for automatic prompt caching
+  const resolvedUserDate = latestUserMsg ? parseCalendarDateIST(latestUserMsg, now) : null
+  const resolvedUserDateNote = resolvedUserDate
+    ? `\n\n🎯 EXACT IST DATE IN PATIENT'S CURRENT MESSAGE ("${latestUserMsg}"):\n` +
+      `• Resolved IST Calendar Date: **${formatISTDateWithWeekday(resolvedUserDate)}**\n` +
+      (resolvedUserDate.getDay() === 2
+        ? '• ⚠️ THIS REQUESTED DATE IS A TUESDAY! If patient city is closed on Tuesday (Kolkata, Amritsar, Delhi, Rewari, Ludhiana, Patna, Ranchi, Lucknow), politely inform them clinic is closed on Tuesday and suggest Wednesday (the next day) or another convenient day.'
+        : '• ✅ THIS REQUESTED DATE IS NOT A TUESDAY! NEVER claim it is Tuesday or closed on Tuesday — use this exact IST date & weekday when replying.')
+    : ''
+
   parts.push(
     `📅 CURRENT CALENDAR CONTEXT (IST - Asia/Kolkata): Today is ${istDateString}, Current IST Time: ${istTimeString}.\n` +
-      `${upcomingCalendar}`,
+      `${upcomingCalendar}${resolvedUserDateNote}`,
     languageDirective,
   )
 

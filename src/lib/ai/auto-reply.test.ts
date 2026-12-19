@@ -1269,4 +1269,76 @@ describe('Conversation history extraction helpers', () => {
     expect(p1).toContain('Clinic opens at 10 AM')
     expect(p2).toContain('Registration fee is 499')
   })
+
+  it('resolves "Kl" shorthand accurately in IST and blocks LLM Tuesday hallucination when tomorrow is not Tuesday', async () => {
+    const { parseCalendarDateIST, isDateOnTuesday } = await import('./clinics')
+    // Friday 18 Dec 2026 IST -> "Kl" MUST be Saturday 19 Dec 2026 (NOT Tuesday 22 Dec)
+    const friDec18 = new Date('2026-12-18T17:30:00Z') // 23:00 IST on 18 Dec
+    const resolvedSat = parseCalendarDateIST('Kl', friDec18)
+    expect(resolvedSat?.getFullYear()).toBe(2026)
+    expect(resolvedSat?.getMonth()).toBe(11)
+    expect(resolvedSat?.getDate()).toBe(19)
+    expect(resolvedSat?.getDay()).toBe(6) // Saturday
+    expect(isDateOnTuesday('Kl', friDec18)).toBe(false)
+
+    // Monday 21 Dec 2026 IST -> "Kl" IS Tuesday 22 Dec 2026
+    const monDec21 = new Date('2026-12-21T10:00:00Z')
+    expect(isDateOnTuesday('Kl', monDec21)).toBe(true)
+
+    // Simulate Friday 18 Dec 2026 where LLM falsely claims "कल मंगलवार (22 दिसंबर) को हमारा Clinic बंद रहेगा"
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(friDec18)
+    try {
+      h.buildConversationContext.mockResolvedValue([
+        { role: 'user', content: 'Lucknow se hu, PCOD problem hai' },
+        { role: 'assistant', content: 'अब आप बुकिंग के लिए किस दिन और समय (सुबह 10:00 से शाम 6:30 के बीच) में Consultation लेना चाहेंगी?' },
+        { role: 'user', content: 'Kl' },
+      ])
+      h.generateReply.mockResolvedValue({
+        text: 'माफ़ कीजिए जी, कल मंगलवार (22 दिसंबर) को हमारा Clinic बंद रहेगा। 🙏 आप बुधवार (23 दिसंबर) या किसी अन्य दिन का समय बताएं।',
+        handoff: false,
+        usage: null,
+        contactUpdate: null,
+        bookingConfirmed: null,
+      })
+
+      await dispatchInboundToAiReply({ ...ARGS, accountId: 'acct-kl-guard-1' })
+
+      expect(h.engineSendText).toHaveBeenCalled()
+      const sent = h.engineSendText.mock.calls.map((c) => c[0].text).join('\n')
+      expect(sent).not.toContain('मंगलवार (22 दिसंबर)')
+      expect(sent).toContain('19 December 2026 (Saturday)')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('sends polite Tuesday-closed + next-day Wednesday pitch when patient writes "Kl" on a Monday in a closed city', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date('2026-12-21T10:00:00Z')) // Monday 21 Dec 2026 IST -> Kl = Tuesday 22 Dec
+    try {
+      h.buildConversationContext.mockResolvedValue([
+        { role: 'user', content: 'Lucknow se hu, PCOD problem hai' },
+        { role: 'assistant', content: 'अब आप बुकिंग के लिए किस दिन और समय में Consultation लेना चाहेंगी?' },
+        { role: 'user', content: 'Kl' },
+      ])
+      h.generateReply.mockResolvedValue({
+        text: 'जी आपका अपॉइंटमेंट कल मंगलवार 22 दिसंबर को कन्फर्म है।',
+        handoff: false,
+        usage: null,
+        contactUpdate: null,
+        bookingConfirmed: null,
+      })
+
+      await dispatchInboundToAiReply({ ...ARGS, accountId: 'acct-kl-guard-2' })
+
+      expect(h.engineSendText).toHaveBeenCalled()
+      const sent = h.engineSendText.mock.calls.map((c) => c[0].text).join('\n')
+      expect(sent).toContain('मंगलवार')
+      expect(sent).toContain('बंद रहता है')
+      expect(sent).toContain('बुधवार (23 December 2026)')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
